@@ -21,9 +21,14 @@
                          location.hostname.startsWith('10.') ||
                          location.hostname.startsWith('172.')));
 
+  const HAS_NATIVE_WIFI = !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SemillaWifi);
+  const IS_MOBILE = /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) || HAS_NATIVE_WIFI;
+  const IS_DESKTOP = !IS_MOBILE;
+
   let baseUrl   = IS_LOCAL_ESP ? location.origin : (localStorage.getItem('semilla_host') || 'http://192.168.4.1');
   let token     = localStorage.getItem('semilla_token') || '';
   let userRole  = localStorage.getItem('semilla_role') || '';
+  let desktopMonitorMode = false;
   let simMode   = false;
   let curTab    = 'dash';
   let selNode   = 'local';
@@ -39,12 +44,51 @@
 
   $('inpHost').value = baseUrl;
 
+  if (HAS_NATIVE_WIFI) {
+    $('androidAutoBox').classList.remove('hidden');
+  }
+
   if (IS_LOCAL_ESP) {
     $('localBadge').classList.remove('hidden');
     $('hostField').classList.add('hidden');
   } else if (location.protocol === 'https:') {
     $('httpsWarn').classList.remove('hidden');
   }
+
+  // En Computadora (puerta trasera controlada de Fase I): pre-llenar usuario viewer
+  if (IS_DESKTOP) {
+    $('desktopBadge').classList.remove('hidden');
+    $('inpUser').value = 'usuario';
+    $('inpPass').value = '';
+    $('inpPass').placeholder = 'Contrasena de usuario (landivar2026)';
+  }
+
+  // Conexion automatica Wi-Fi en Android APK (sin escribir IP ni entrar a Ajustes)
+  $('btnAutoWifi').onclick = async () => {
+    if (!HAS_NATIVE_WIFI) return;
+    const ok = confirm('Mientras estes dentro de Semilla no tendras internet, ya que te conectaras directo al Wi-Fi local de los nodos (Semilla-*). ¿Deseas continuar?');
+    if (!ok) return;
+    $('btnAutoWifi').disabled = true;
+    $('btnAutoWifi').textContent = 'Buscando red Semilla-*...';
+    showAuthErr('');
+    try {
+      const res = await window.Capacitor.Plugins.SemillaWifi.connect({ prefix: 'Semilla-', password: 'landivar2026' });
+      if (res && res.connected) {
+        baseUrl = 'http://192.168.4.1';
+        $('inpHost').value = baseUrl;
+        $('btnAutoWifi').textContent = 'Conectado a Semilla! Ingresa tus credenciales';
+        $('btnAutoWifi').classList.remove('pri');
+        $('btnAutoWifi').classList.add('act');
+      } else {
+        showAuthErr((res && res.message) || 'No se encontro ningun nodo Semilla encendido cerca.');
+        $('btnAutoWifi').textContent = 'Reintentar Conexion Automatica';
+      }
+    } catch (e) {
+      showAuthErr('No se pudo conectar automaticamente al Wi-Fi Semilla-*.');
+      $('btnAutoWifi').textContent = 'Reintentar Conexion Automatica';
+    }
+    $('btnAutoWifi').disabled = false;
+  };
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -119,14 +163,28 @@
   }
 
   /* --- Autenticacion y Navegacion ------------------------------------ */
-  async function enterApp(roleName) {
+  async function enterApp(roleName, isDesktopMonitor = false) {
     userRole = roleName;
+    desktopMonitorMode = isDesktopMonitor;
     $('authScreen').classList.add('hidden');
     $('appScreen').classList.remove('hidden');
 
-    const isAdm = (roleName === 'admin');
-    $('rolePill').classList.toggle('hidden', !isAdm);
+    const isAdm = (roleName === 'admin') && !desktopMonitorMode;
+    $('rolePill').classList.toggle('hidden', !isAdm && !desktopMonitorMode);
+    if (desktopMonitorMode) {
+      $('rolePill').textContent = 'Monitor PC (Solo Dashboard)';
+      $('rolePill').className = 'pill info';
+    } else if (isAdm) {
+      $('rolePill').textContent = 'Modo Admin';
+      $('rolePill').className = 'pill adm';
+    }
+
+    // En Monitor PC (puerta trasera Fase I): SOLO muestra Dashboard (sin configuracion ni admin)
     $('tAdmin').classList.toggle('hidden', !isAdm);
+    $('tInstall').classList.toggle('hidden', desktopMonitorMode);
+    $('tNet').classList.toggle('hidden', desktopMonitorMode);
+    $('tChat').classList.toggle('hidden', desktopMonitorMode);
+
     $('instProvisionCard').classList.toggle('hidden', !isAdm);
     $('simDistBox').classList.toggle('hidden', !simMode);
     renderDeployLog();
@@ -156,6 +214,7 @@
     stopInstallProbe();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (!simMode && token) apiPost('/api/logout', {}).catch(() => {});
+    if (HAS_NATIVE_WIFI) window.Capacitor.Plugins.SemillaWifi.disconnect().catch(() => {});
     token = '';
     userRole = '';
     simMode = false;
@@ -181,7 +240,7 @@
         token = r.token;
         localStorage.setItem('semilla_token', token);
         localStorage.setItem('semilla_role', r.role);
-        await enterApp(r.role);
+        await enterApp(r.role, !!r.desktopMonitor || IS_DESKTOP);
       } else {
         showAuthErr(r.error || 'No se pudo iniciar sesion.');
       }
@@ -792,24 +851,44 @@
     window.open(baseUrl + '/api/csv?token=' + encodeURIComponent(token), '_blank');
   };
 
-  /* --- Modal Guia iPhone & QR ---------------------------------------- */
+  /* --- Modal Guia iPhone & Generador QR (Wi-Fi + APK) ---------------- */
+  function getApkUrl() {
+    if (location.hostname.endsWith('.github.io')) {
+      const user = location.hostname.replace('.github.io', '');
+      const repo = location.pathname.split('/').filter(Boolean)[0] || 'Semilla-Mesh';
+      return `https://github.com/${user}/${repo}/releases/latest/download/Semilla-App.apk`;
+    }
+    return GITHUB_REPO_DEFAULT + '/releases/latest/download/Semilla-App.apk';
+  }
+
+  function setQrImage(payload, caption) {
+    $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(payload);
+    $('qrCaption').textContent = caption;
+  }
+
+  function showWifiQr() {
+    const ssid = ($('qrSsidInp').value.trim() || 'Semilla-1');
+    const wifiPayload = `WIFI:T:WPA;S:${ssid};P:landivar2026;;`;
+    setQrImage(wifiPayload, `QR Wi-Fi directo para iPhone/Android (${ssid})`);
+  }
+
+  function showApkQr() {
+    const apkUrl = getApkUrl();
+    setQrImage(apkUrl, 'QR de descarga directa: Semilla-App.apk (Android con Auto-WiFi)');
+  }
+
   function openQrModal() {
     $('qrOnlineBox').classList.toggle('hidden', IS_LOCAL_ESP);
     if (!IS_LOCAL_ESP) {
-      let webUrl = location.href.split('#')[0];
-      let apkUrl = GITHUB_REPO_DEFAULT + '/releases/latest/download/Semilla-App.apk';
-      if (location.hostname.endsWith('.github.io')) {
-        const user = location.hostname.replace('.github.io', '');
-        const repo = location.pathname.split('/').filter(Boolean)[0] || 'Semilla-Mesh';
-        apkUrl = `https://github.com/${user}/${repo}/releases/latest/download/Semilla-App.apk`;
-      }
-      const targetQr = location.hostname.endsWith('.github.io') ? apkUrl : webUrl;
-      $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(targetQr);
-      $('apkLink').href = apkUrl;
-      $('webLink').href = webUrl;
+      $('apkLink').href = getApkUrl();
+      $('webLink').href = location.href.split('#')[0];
+      if (lastData && lastData.id) $('qrSsidInp').value = `Semilla-${lastData.id}`;
+      showWifiQr();
     }
     $('qrModal').classList.remove('hidden');
   }
+  $('btnGenWifiQr').onclick = showWifiQr;
+  $('btnGenApkQr').onclick  = showApkQr;
   $('btnQr').onclick = openQrModal;
   $('btnOpenQrLogin').onclick = openQrModal;
   $('btnCloseQr').onclick = () => $('qrModal').classList.add('hidden');

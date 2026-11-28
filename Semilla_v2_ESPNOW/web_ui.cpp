@@ -108,6 +108,17 @@ static String extractToken() {
   return "";
 }
 
+/* Detecta si la peticion proviene de un telefono (iPhone/Android) o de PC */
+static bool isMobileClient() {
+  if (!server.hasHeader("User-Agent")) return false;
+  String ua = server.header("User-Agent");
+  return (ua.indexOf("iPhone")     >= 0 ||
+          ua.indexOf("iPad")       >= 0 ||
+          ua.indexOf("Android")    >= 0 ||
+          ua.indexOf("Mobile")     >= 0 ||
+          ua.indexOf("SemillaApp") >= 0);
+}
+
 static AuthRole currentRole() {
   String tok = extractToken();
   uint32_t now = millis();
@@ -185,12 +196,15 @@ static void handleInfo() {
   char name[NODE_NAME_LEN];
   meshGetMyName(name, sizeof(name));
 
-  String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"2.2\"";
+  bool mobile = isMobileClient();
+  String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"2.3\"";
   j += ",\"id\":" + String(meshMyId());
   j += ",\"name\":"; appendJsonEscaped(j, name);
   j += ",\"radio\":"; appendJsonEscaped(j, transportName());
   j += ",\"ch\":" + String(transportChannel());
   j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
+  j += ",\"isMobile\":" + String(mobile ? "true" : "false");
+  j += ",\"adminMobileOnly\":" + String(ADMIN_MOBILE_ONLY ? "true" : "false");
   j += "}";
   sendJson(200, j);
 }
@@ -204,8 +218,15 @@ static void handleLogin() {
   NodeConfig cfg;
   meshGetConfig(cfg);
 
+  bool mobile = isMobileClient();
   AuthRole role = ROLE_NONE;
   if (u.equalsIgnoreCase(DEFAULT_ADMIN_USER) && p.equals(cfg.adminPass)) {
+#if ADMIN_MOBILE_ONLY
+    if (!mobile) {
+      sendJson(403, "{\"ok\":false,\"error\":\"Modo Administrador exclusivo de telefono en Fase I. En computadora ingresa como 'usuario' para ver el Dashboard.\"}");
+      return;
+    }
+#endif
     role = ROLE_ADMIN;
   } else if (u.equalsIgnoreCase(DEFAULT_VIEWER_USER) && p.equals(cfg.viewerPass)) {
     role = ROLE_VIEWER;
@@ -221,7 +242,9 @@ static void handleLogin() {
   j += tok;
   j += "\",\"role\":\"";
   j += (role == ROLE_ADMIN ? "admin" : "viewer");
-  j += "\",\"user\":";
+  j += "\",\"desktopMonitor\":";
+  j += (!mobile ? "true" : "false");
+  j += ",\"user\":";
   appendJsonEscaped(j, u.c_str());
   j += ",\"nodeId\":" + String(meshMyId()) + "}";
   sendJson(200, j);
@@ -601,9 +624,9 @@ void webBegin() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(ssid.c_str(), AP_PASSWORD, MESH_WIFI_CHANNEL);
 
-  // Recoger headers de autenticacion para CORS / Bearer tokens
-  const char *hdrKeys[] = {"X-Auth-Token", "Authorization"};
-  server.collectHeaders(hdrKeys, 2);
+  // Recoger headers de autenticacion + User-Agent (distingue movil vs PC)
+  const char *hdrKeys[] = {"X-Auth-Token", "Authorization", "User-Agent"};
+  server.collectHeaders(hdrKeys, 3);
 
 #if ENABLE_CAPTIVE_PORTAL
   dnsServer.start(53, "*", WiFi.softAPIP());
@@ -611,6 +634,7 @@ void webBegin() {
 
   server.on("/",                  HTTP_GET,  handleRoot);
   server.on("/index.html",        HTTP_GET,  handleRoot);
+  server.on("/monitor",           HTTP_GET,  handleRoot);
   server.on("/icon.svg",          HTTP_GET,  handleIcon);
   server.on("/api/info",          HTTP_GET,  handleInfo);
   server.on("/api/login",         HTTP_POST, handleLogin);

@@ -31,7 +31,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   build-apk:
-    name: Build Android APK (Capacitor)
+    name: Build Android APK (Capacitor + Auto-WiFi)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,12 +52,30 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Enable Cleartext HTTP (192.168.4.1) & Network Permissions
+      - name: Inject SemillaWifi Auto-Connect Plugin & Manifest Permissions
         working-directory: Semilla_App
         run: |
+          PKG_DIR="android/app/src/main/java/gt/edu/url/semilla"
+          mkdir -p "$PKG_DIR"
+          cp android-plugin/SemillaWifiPlugin.java "$PKG_DIR/SemillaWifiPlugin.java"
+          cp android-plugin/MainActivity.java "$PKG_DIR/MainActivity.java"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
-          grep -q "ACCESS_NETWORK_STATE" "$MANIFEST" || sed -i 's/<manifest/<manifest/' "$MANIFEST"
+          python3 -c '
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = [
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.CHANGE_NETWORK_STATE",
+            "android.permission.ACCESS_WIFI_STATE",
+            "android.permission.CHANGE_WIFI_STATE",
+            "android.permission.ACCESS_FINE_LOCATION"
+          ]
+          ins = "\n".join(f"    <uses-permission android:name=\"{x}\" />" for x in perms if x not in s)
+          if ins:
+            s = s.replace("<application", ins + "\n    <application", 1)
+            open(p, "w").write(s)
+          '
 
       - name: Build Debug APK
         working-directory: Semilla_App/android
@@ -69,12 +87,13 @@ jobs:
       - name: Publish Semilla-App.apk to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1-latest
-          name: Semilla App v2.1 (Android APK)
+          tag_name: v2.3-latest
+          name: Semilla App v2.3 (Android APK + Auto-WiFi)
           body: |
-            Instalador oficial de **Semilla Mesh v2.1** para Android.
-            Permite conectar directamente al Wi-Fi `Semilla-<ID>` (`http://192.168.4.1`) sin bloqueos HTTPS del navegador.
-            - **Admin inicial:** `admin` / `semilla2026`
-            - **Usuario inicial:** `usuario` / `landivar2026`
+            Instalador oficial de **Semilla Mesh v2.3** para Android.
+            - Auto-busqueda y conexion a redes `Semilla-*` (con aviso de pausa temporal de internet y enlace directo al Wi-Fi del ESP32 incluso con 4G/5G activo).
+            - En **iPhone (iOS)**: escanea el QR Wi-Fi de cualquier nodo `Semilla-X` o conectate a su Wi-Fi y abre `http://192.168.4.1` en Safari (100% sin internet).
+            - **Admin (solo telefono en Fase I):** `admin` / `semilla2026`
+            - **Usuario / Monitor PC:** `usuario` / `landivar2026`
           files: Semilla_App/Semilla-App.apk
           make_latest: true

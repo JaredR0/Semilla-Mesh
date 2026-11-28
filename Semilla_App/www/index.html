@@ -18,17 +18,30 @@
   <div id="authScreen" class="authWrap">
     <div class="authHead">
       <div class="authLogo">S</div>
-      <h1>Semilla Mesh v2.2</h1>
-      <p>Red Descentralizada Sin Internet &middot; iPhone &amp; Android</p>
+      <h1>Semilla Mesh v2.3</h1>
+      <p>Red Descentralizada Sin Internet &middot; iPhone, Android &amp; Monitor PC</p>
+    </div>
+
+    <!-- Auto-conexion Wi-Fi en APK Android -->
+    <div id="androidAutoBox" class="alert hidden" style="text-align:center">
+      <b>Conexion Automatica sin Internet</b><br>
+      Mientras estes dentro de Semilla <b>no tendras internet</b>, ya que tu telefono se conectara directo al nodo ESP32.<br>
+      <button id="btnAutoWifi" class="btn pri full" style="margin-top:8px">Buscar y Conectar a Red Semilla</button>
+    </div>
+
+    <!-- Puerta trasera controlada para Computadora (Solo Viewer / Dashboard) -->
+    <div id="desktopBadge" class="alert hidden">
+      <b>Monitor de Computadora (Modo Solo Lectura &middot; Fase I):</b><br>
+      Desde computadora solo se permite acceso como <code>usuario</code> para visualizar el <b>Dashboard</b>. La configuracion y Modo Administrador estan reservados al telefono.
     </div>
 
     <div id="localBadge" class="alert ok hidden">
       <b>Conectado directo al nodo ESP32 (100% sin internet).</b><br>
-      En <b>iPhone</b>: abre <code>http://192.168.4.1</code> en Safari y pulsa <b>Compartir &uarr; &rarr; Agregar a pantalla de inicio</b> para tener la App siempre lista.
+      En <b>iPhone</b>: pulsa <b>Compartir &uarr; &rarr; Agregar a pantalla de inicio</b> en Safari para fijar la App.
     </div>
 
     <div id="httpsWarn" class="alert hidden">
-      <b>Uso en iPhone sin internet:</b> Conecta tu iPhone al Wi-Fi <code>Semilla-&lt;ID&gt;</code> (clave <code>landivar2026</code>) y abre <b><code>http://192.168.4.1</code></b> en Safari: el propio ESP32 sirve esta misma App 100% offline sin bloqueos HTTPS. Aqui en GitHub Pages puedes probar todo en <b>Modo Simulador</b>.
+      <b>Uso en iPhone sin internet:</b> Escanea el <b>QR Wi-Fi</b> del nodo con tu camara (o conectate a <code>Semilla-&lt;ID&gt;</code>) y se abrira <code>http://192.168.4.1</code> directo en Safari. Aqui en GitHub Pages puedes usar el <b>Modo Simulador</b> o generar los QR.
     </div>
 
     <div id="authErr" class="alert err hidden"></div>
@@ -319,18 +332,24 @@
   <!-- MODAL GUIA IPHONE & QR -->
   <div id="qrModal" class="modalBg hidden">
     <div class="modal">
-      <h2 style="font-size:17px;margin-bottom:8px">Usar en iPhone &amp; Android (100% Sin Internet)</h2>
-      <div class="alert ok" style="text-align:left;margin-bottom:10px">
-        <b>En iPhone (iOS — sin internet):</b><br>
-        1. Conecta el Wi-Fi a <code>Semilla-&lt;ID&gt;</code> (clave <code>landivar2026</code>).<br>
-        2. Abre <b>Safari</b> y entra a <code>http://192.168.4.1</code> (el propio ESP32 sirve la App).<br>
-        3. Pulsa <b>Compartir (&uarr;) &rarr; Agregar a pantalla de inicio</b> para fijarla como App nativa!
+      <h2 style="font-size:17px;margin-bottom:8px">Conectar con QR (iPhone &amp; Android)</h2>
+      <div class="alert ok" style="text-align:left;margin-bottom:10px;font-size:11px">
+        <b>iPhone (1 solo escaneo, 100% sin internet):</b><br>
+        Apunta la <b>Camara del iPhone</b> al QR Wi-Fi del nodo &rarr; toca <b>Conectarse</b> &rarr; se abre Semilla App automaticamente en el Login sin escribir clave ni IP.
       </div>
       <div id="qrOnlineBox">
-        <p style="font-size:11px;color:var(--dim)">Escanea en Android para descargar el APK directo:</p>
-        <img id="qrImg" class="qrImg" alt="Codigo QR Semilla App">
+        <div class="field" style="text-align:left;margin-bottom:8px">
+          <label>Generar QR Wi-Fi para pegar en la carcasa del Nodo:</label>
+          <div style="display:flex;gap:6px">
+            <input id="qrSsidInp" class="inp" value="Semilla-1" placeholder="Semilla-1">
+            <button id="btnGenWifiQr" class="btn pri">QR Wi-Fi</button>
+            <button id="btnGenApkQr" class="btn">QR APK</button>
+          </div>
+        </div>
+        <p id="qrCaption" style="font-size:11px;color:var(--dim)">QR Wi-Fi directo para iPhone/Android (Semilla-1)</p>
+        <img id="qrImg" class="qrImg" alt="Codigo QR Semilla">
         <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
-          <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android</a>
+          <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android (Auto-WiFi)</a>
           <a id="webLink" class="btn full" target="_blank" rel="noopener">Abrir GitHub Pages (Simulador)</a>
         </div>
       </div>

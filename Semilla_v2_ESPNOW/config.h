@@ -28,6 +28,11 @@
 #define DEFAULT_VIEWER_PASS     "landivar2026"
 #define DEFAULT_REQUIRE_LOGIN   1      // 1 = nadie ve datos sin autenticarse
 
+// Fase I: 1 = Modo Administrador solo desde telefono (iPhone/Android).
+// Las computadoras entran unicamente como "usuario" (solo Dashboard).
+// Ponlo en 0 en Fase II si quieres habilitar configuracion desde PC.
+#define ADMIN_MOBILE_ONLY       1
+
 // Clave compartida de malla para validar comandos administrativos remotos
 #define MESH_ADMIN_SECRET       0x53454D32UL
 
