@@ -52,6 +52,7 @@
 #define AP_SSID_PREFIX          "Semilla-"
 #define AP_PASSWORD             "landivar2026"
 #define WEB_PORT                80
+#define ENABLE_CAPTIVE_PORTAL   1      // Abre la App automaticamente en iPhone/Android sin internet
 
 /* ---------------------------------------------------------------------
  * 5. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (COMENTADO/LISTO)

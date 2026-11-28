@@ -2,11 +2,15 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-  <meta name="theme-color" content="#0ea5e9">
-  <title>Semilla Mesh — App &amp; Admin</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="theme-color" content="#080d16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Semilla Mesh">
+  <title>Semilla Mesh v2.2</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -14,17 +18,22 @@
   <div id="authScreen" class="authWrap">
     <div class="authHead">
       <div class="authLogo">S</div>
-      <h1>Semilla Mesh v2.1</h1>
-      <p>Dashboard de Sensores, Topologia QoS y Administracion Remota</p>
+      <h1>Semilla Mesh v2.2</h1>
+      <p>Red Descentralizada Sin Internet &middot; iPhone &amp; Android</p>
+    </div>
+
+    <div id="localBadge" class="alert ok hidden">
+      <b>Conectado directo al nodo ESP32 (100% sin internet).</b><br>
+      En <b>iPhone</b>: abre <code>http://192.168.4.1</code> en Safari y pulsa <b>Compartir &uarr; &rarr; Agregar a pantalla de inicio</b> para tener la App siempre lista.
     </div>
 
     <div id="httpsWarn" class="alert hidden">
-      <b>Nota sobre navegadores HTTPS:</b> Si abres esta pagina desde GitHub Pages (<code>https://</code>), el navegador puede bloquear la conexion local a <code>http://192.168.4.1</code>. Para conectar al ESP32 desde celular, descarga el <b>APK de Android</b> con el boton QR/Descargar abajo (o usa el <b>Simulador</b> aqui).
+      <b>Uso en iPhone sin internet:</b> Conecta tu iPhone al Wi-Fi <code>Semilla-&lt;ID&gt;</code> (clave <code>landivar2026</code>) y abre <b><code>http://192.168.4.1</code></b> en Safari: el propio ESP32 sirve esta misma App 100% offline sin bloqueos HTTPS. Aqui en GitHub Pages puedes probar todo en <b>Modo Simulador</b>.
     </div>
 
     <div id="authErr" class="alert err hidden"></div>
 
-    <div class="field">
+    <div class="field" id="hostField">
       <label>Direccion del Nodo Semilla (Wi-Fi Semilla-X)</label>
       <input id="inpHost" class="inp" value="http://192.168.4.1" placeholder="http://192.168.4.1">
     </div>
@@ -43,7 +52,7 @@
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <button id="btnSimMode" class="btn adm">Modo Simulador</button>
-      <button id="btnOpenQrLogin" class="btn">QR / Descargar APK</button>
+      <button id="btnOpenQrLogin" class="btn">Guia iPhone / QR</button>
     </div>
   </div>
 
@@ -65,7 +74,7 @@
         </div>
       </div>
       <div class="actions">
-        <button class="btn" id="btnQr">QR / App</button>
+        <button class="btn" id="btnQr">iPhone / QR</button>
         <button class="btn" id="btnCsv">CSV</button>
         <button class="btn" id="btnLogout">Salir</button>
       </div>
@@ -73,9 +82,10 @@
 
     <div class="tabs">
       <div class="tab act" id="tDash">Dashboard</div>
+      <div class="tab" id="tInstall">Instalar</div>
       <div class="tab" id="tNet">Red &amp; QoS</div>
       <div class="tab" id="tChat">Mensajes<span class="badge hidden" id="bdg">0</span></div>
-      <div class="tab admTab hidden" id="tAdmin">Administrador</div>
+      <div class="tab admTab hidden" id="tAdmin">Admin</div>
     </div>
 
     <!-- TAB 1: DASHBOARD -->
@@ -103,7 +113,74 @@
       </div>
     </div>
 
-    <!-- TAB 2: RED & QoS -->
+    <!-- TAB 2: MODO INSTALACION / ASISTENTE DE DESPLIEGUE RF -->
+    <div id="vInstall" class="hidden">
+      <div class="card">
+        <div class="ch">
+          <h2>Asistente de Instalacion en Campo (Site-Survey RF)</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn pri" id="btnInstToggle">Iniciar Medicion en Vivo</button>
+            <button class="btn" id="btnAudioGuide">Audio Guia: OFF</button>
+          </div>
+        </div>
+
+        <div class="instSteps">
+          <div class="istep"><b>Paso 1 · Nodo Base</b>Deja el <b>Nodo 1</b> encendido en un punto fijo.</div>
+          <div class="istep"><b>Paso 2 · Camina con el siguiente</b>Conecta tu iPhone al Wi-Fi del nuevo nodo y activa <b>Medicion en Vivo</b>.</div>
+          <div class="istep"><b>Paso 3 · Busca zona Verde</b>Coloca el nodo en zona <b>OPTIMA (-62 a -76 dBm, PDR &ge;85%)</b> para evitar cortes.</div>
+        </div>
+
+        <!-- Control deslizable solo en Modo Simulador -->
+        <div id="simDistBox" class="alert hidden" style="margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+            <b>Simular distancia / paredes:</b>
+            <span id="simDistLbl">32 m</span>
+          </div>
+          <input id="simDistSlider" type="range" min="3" max="115" value="32" style="width:100%">
+        </div>
+
+        <div id="instBanner" class="instBanner">
+          <div class="instScore" id="instScore">--%</div>
+          <div class="instMeter"><i id="instBar" style="width:0%;background:#38bdf8"></i></div>
+          <div class="instVerdict" id="instVerdict">Listo para medir</div>
+          <div class="instAdvice" id="instAdvice">Pulsa <b>Iniciar Medicion en Vivo</b> mientras caminas con este nodo para evaluar la fidelidad real del enlace.</div>
+        </div>
+
+        <div class="kpis" id="instKpis"></div>
+
+        <div class="rfChartBox">
+          <div class="meta" style="justify-content:space-between;margin-bottom:5px">
+            <span><b>Senal en vivo (ultimos 20 sondeos cada 0.6s)</b></span>
+            <span>Lineas: -62 dBm (Muy cerca) &middot; -76 dBm (Optimo) &middot; -85 dBm (Corte)</span>
+          </div>
+          <svg id="rfSvg" viewBox="0 0 360 110"></svg>
+        </div>
+      </div>
+
+      <!-- Fijar este nodo en la posicion medida (Modo Admin) -->
+      <div id="instProvisionCard" class="card hidden">
+        <div class="ch"><h2>Fijar este Nodo en esta Ubicacion</h2><span class="meta">Guarda ID y nombre en NVS</span></div>
+        <div id="instSavedMsg" class="alert ok hidden"></div>
+        <div class="formGrid">
+          <div class="field">
+            <label>Asignar Numero de Nodo</label>
+            <input id="instNewId" class="inp" type="number" min="1" max="250" placeholder="Ej: 2">
+          </div>
+          <div class="field">
+            <label>Nombre / Ubicacion</label>
+            <input id="instNewName" class="inp" maxlength="15" placeholder="Ej: Nodo 2 - Pasillo">
+          </div>
+        </div>
+        <button id="btnInstFixNode" class="btn pri">Fijar y Registrar este Nodo aqui</button>
+      </div>
+
+      <div class="card">
+        <div class="ch"><h2>Registro de Nodos Instalados en esta Sesion</h2><button class="btn" id="btnClearLog">Limpiar</button></div>
+        <div id="instLogArea"><div class="empty">Aun no has fijado nodos en esta sesion. Cuando un enlace este en verde, pulsa <b>Fijar y Registrar</b> para llevar el control de tu despliegue.</div></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: RED & QoS -->
     <div id="vNet" class="hidden">
       <div class="card">
         <div class="ch">
@@ -128,7 +205,7 @@
       </div>
     </div>
 
-    <!-- TAB 3: MENSAJES -->
+    <!-- TAB 4: MENSAJES -->
     <div id="vChat" class="hidden">
       <div class="card">
         <div class="ch">
@@ -149,7 +226,7 @@
       </div>
     </div>
 
-    <!-- TAB 4: MODO ADMINISTRADOR -->
+    <!-- TAB 5: MODO ADMINISTRADOR -->
     <div id="vAdmin" class="hidden">
       <div id="admFeedback" class="alert ok hidden"></div>
 
@@ -239,17 +316,25 @@
     </div>
   </div>
 
-  <!-- MODAL QR & DESCARGA -->
+  <!-- MODAL GUIA IPHONE & QR -->
   <div id="qrModal" class="modalBg hidden">
     <div class="modal">
-      <h2 style="font-size:17px;margin-bottom:6px">Descargar Semilla App (QR)</h2>
-      <p style="font-size:12px;color:var(--dim)">Escanea con tu celular para abrir la App Web o descargar el instalador Android (.APK) para conectar sin restricciones a <code>http://192.168.4.1</code>.</p>
-      <img id="qrImg" class="qrImg" alt="Codigo QR Semilla App">
-      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
-        <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android (Ultima Version)</a>
-        <a id="webLink" class="btn full" target="_blank" rel="noopener">Abrir Enlace Web / GitHub</a>
-        <button id="btnCloseQr" class="btn full">Cerrar</button>
+      <h2 style="font-size:17px;margin-bottom:8px">Usar en iPhone &amp; Android (100% Sin Internet)</h2>
+      <div class="alert ok" style="text-align:left;margin-bottom:10px">
+        <b>En iPhone (iOS — sin internet):</b><br>
+        1. Conecta el Wi-Fi a <code>Semilla-&lt;ID&gt;</code> (clave <code>landivar2026</code>).<br>
+        2. Abre <b>Safari</b> y entra a <code>http://192.168.4.1</code> (el propio ESP32 sirve la App).<br>
+        3. Pulsa <b>Compartir (&uarr;) &rarr; Agregar a pantalla de inicio</b> para fijarla como App nativa!
       </div>
+      <div id="qrOnlineBox">
+        <p style="font-size:11px;color:var(--dim)">Escanea en Android para descargar el APK directo:</p>
+        <img id="qrImg" class="qrImg" alt="Codigo QR Semilla App">
+        <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
+          <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android</a>
+          <a id="webLink" class="btn full" target="_blank" rel="noopener">Abrir GitHub Pages (Simulador)</a>
+        </div>
+      </div>
+      <button id="btnCloseQr" class="btn full" style="margin-top:8px">Cerrar</button>
     </div>
   </div>
 

@@ -1,10 +1,11 @@
 /* =====================================================================
- *  app.js — Logica de Semilla App v2.1 (API REST + Admin Remoto + Simulador)
+ *  app.js — Semilla App v2.2
+ *  100% Compatible iPhone (servida offline por ESP32) + Android + Web
+ *  Incluye Asistente de Instalacion en Campo (Site-Survey RF en vivo)
  * ===================================================================== */
 (() => {
   const $ = id => document.getElementById(id);
 
-  // URL de GitHub del proyecto Semilla Mesh
   const GITHUB_REPO_DEFAULT = 'https://github.com/JaredR0/Semilla-Mesh';
 
   const POL_RX     = 0x01;
@@ -14,7 +15,13 @@
   const POL_ALWAYS = 0x10;
   const POL_SIM    = 0x20;
 
-  let baseUrl   = localStorage.getItem('semilla_host') || 'http://192.168.4.1';
+  // Detecta si la App fue servida directamente desde el ESP32 (ej. http://192.168.4.1)
+  const IS_LOCAL_ESP = (location.protocol === 'http:' &&
+                        (location.hostname.startsWith('192.168.') ||
+                         location.hostname.startsWith('10.') ||
+                         location.hostname.startsWith('172.')));
+
+  let baseUrl   = IS_LOCAL_ESP ? location.origin : (localStorage.getItem('semilla_host') || 'http://192.168.4.1');
   let token     = localStorage.getItem('semilla_token') || '';
   let userRole  = localStorage.getItem('semilla_role') || '';
   let simMode   = false;
@@ -23,23 +30,32 @@
   let lastData  = null;
   let seenUid   = 0;
   let pollTimer = null;
+  let instTimer = null;
+  let instRunning = false;
+  let audioGuide  = false;
+  let audioCtx    = null;
   let adminLoadedTarget = null;
+  let deployLog   = JSON.parse(localStorage.getItem('semilla_deploy_log') || '[]');
 
   $('inpHost').value = baseUrl;
 
-  // Mostrar aviso Mixed Content si se abre por HTTPS (GitHub Pages)
-  if (location.protocol === 'https:') {
+  if (IS_LOCAL_ESP) {
+    $('localBadge').classList.remove('hidden');
+    $('hostField').classList.add('hidden');
+  } else if (location.protocol === 'https:') {
     $('httpsWarn').classList.remove('hidden');
   }
 
-  // Registrar Service Worker PWA (offline)
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   /* --- Helpers API --------------------------------------------------- */
   async function apiGet(path) {
-    if (simMode) return window.SemillaSim.getState();
+    if (simMode) {
+      if (path === '/api/install') return window.SemillaSim.getInstall();
+      return window.SemillaSim.getState();
+    }
     const res = await fetch(baseUrl + path, {
       headers: token ? { 'X-Auth-Token': token } : {}
     });
@@ -49,11 +65,13 @@
 
   async function apiPost(path, params) {
     if (simMode) {
-      if (path === '/api/login')      return window.SemillaSim.login(params.u, params.p);
-      if (path === '/api/msg')        return window.SemillaSim.sendMsg(params.t, params.sos === '1');
-      if (path === '/api/ping')       return window.SemillaSim.ping();
-      if (path === '/api/admin/node') return window.SemillaSim.adminNode(params);
-      if (path === '/api/admin/auth') return window.SemillaSim.adminAuth(params);
+      if (path === '/api/login')         return window.SemillaSim.login(params.u, params.p);
+      if (path === '/api/msg')           return window.SemillaSim.sendMsg(params.t, params.sos === '1');
+      if (path === '/api/ping')          return window.SemillaSim.ping();
+      if (path === '/api/admin/node')    return window.SemillaSim.adminNode(params);
+      if (path === '/api/admin/auth')    return window.SemillaSim.adminAuth(params);
+      if (path === '/api/install/start') return window.SemillaSim.installStart();
+      if (path === '/api/install/stop')  return window.SemillaSim.installStop();
       return { ok: true };
     }
     const body = new URLSearchParams(params).toString();
@@ -81,6 +99,25 @@
     setTimeout(() => el.classList.add('hidden'), 4500);
   }
 
+  /* --- Audio Guia (Web Audio API — 100% offline en iPhone) ----------- */
+  function playGuideBeep(verdict) {
+    if (!audioGuide) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const g   = audioCtx.createGain();
+      const freq = verdict === 3 ? 980 : verdict === 2 ? 780 : verdict === 1 ? 460 : 210;
+      const dur  = verdict === 0 ? 0.22 : 0.08;
+      osc.type = verdict === 0 ? 'sawtooth' : 'sine';
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(g); g.connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime + dur);
+    } catch (e) {}
+  }
+
   /* --- Autenticacion y Navegacion ------------------------------------ */
   async function enterApp(roleName) {
     userRole = roleName;
@@ -90,9 +127,11 @@
     const isAdm = (roleName === 'admin');
     $('rolePill').classList.toggle('hidden', !isAdm);
     $('tAdmin').classList.toggle('hidden', !isAdm);
+    $('instProvisionCard').classList.toggle('hidden', !isAdm);
+    $('simDistBox').classList.toggle('hidden', !simMode);
+    renderDeployLog();
     setTab('dash');
 
-    // Sincronizar reloj del telefono/PC al nodo y toda la malla
     const ep = Math.floor(Date.now() / 1000);
     const tz = -new Date().getTimezoneOffset();
     apiPost('/api/time', { epoch: ep, tz }).catch(() => {});
@@ -102,7 +141,19 @@
     pollTimer = setInterval(poll, 2500);
   }
 
+  function stopInstallProbe() {
+    if (instTimer) { clearInterval(instTimer); instTimer = null; }
+    if (instRunning) {
+      instRunning = false;
+      apiPost('/api/install/stop', {}).catch(() => {});
+    }
+    $('btnInstToggle').textContent = 'Iniciar Medicion en Vivo';
+    $('btnInstToggle').classList.remove('sos');
+    $('btnInstToggle').classList.add('pri');
+  }
+
   function doLogout(msg = '') {
+    stopInstallProbe();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (!simMode && token) apiPost('/api/logout', {}).catch(() => {});
     token = '';
@@ -120,8 +171,8 @@
   $('btnLogin').onclick = async () => {
     showAuthErr('');
     simMode = false;
-    baseUrl = $('inpHost').value.trim().replace(/\/+$/, '');
-    localStorage.setItem('semilla_host', baseUrl);
+    baseUrl = IS_LOCAL_ESP ? location.origin : $('inpHost').value.trim().replace(/\/+$/, '');
+    if (!IS_LOCAL_ESP) localStorage.setItem('semilla_host', baseUrl);
     $('btnLogin').disabled = true;
     $('btnLogin').textContent = 'Conectando...';
     try {
@@ -136,7 +187,7 @@
       }
     } catch (e) {
       const hint = location.protocol === 'https:'
-        ? ' El navegador HTTPS bloquea http://192.168.4.1 — descarga el APK Android con el boton QR o usa Modo Simulador.'
+        ? ' En iPhone conectate al Wi-Fi Semilla-X y abre http://192.168.4.1 directo en Safari (100% sin internet).'
         : ' Verifica que tu Wi-Fi este conectado a Semilla-X.';
       showAuthErr('No se pudo conectar a ' + baseUrl + '.' + hint);
     }
@@ -154,8 +205,9 @@
   $('btnLogout').onclick = () => doLogout('');
 
   function setTab(t) {
+    if (curTab === 'install' && t !== 'install') stopInstallProbe();
     curTab = t;
-    const map = { dash: 'Dash', net: 'Net', chat: 'Chat', admin: 'Admin' };
+    const map = { dash: 'Dash', install: 'Install', net: 'Net', chat: 'Chat', admin: 'Admin' };
     Object.entries(map).forEach(([k, suf]) => {
       const on = (k === t);
       $('t' + suf).classList.toggle('act', on);
@@ -166,11 +218,17 @@
       $('bdg').classList.add('hidden');
     }
     if (t === 'admin' && lastData) populateAdminForm();
+    if (t === 'install' && lastData) {
+      const nextId = Math.max(1, (lastData.nodes ? lastData.nodes.length : 0) + 1);
+      if (!$('instNewId').value) $('instNewId').value = nextId;
+      if (!$('instNewName').value) $('instNewName').value = `Nodo ${nextId}`;
+    }
   }
-  $('tDash').onclick  = () => setTab('dash');
-  $('tNet').onclick   = () => setTab('net');
-  $('tChat').onclick  = () => setTab('chat');
-  $('tAdmin').onclick = () => setTab('admin');
+  $('tDash').onclick    = () => setTab('dash');
+  $('tInstall').onclick = () => setTab('install');
+  $('tNet').onclick     = () => setTab('net');
+  $('tChat').onclick    = () => setTab('chat');
+  $('tAdmin').onclick   = () => setTab('admin');
 
   /* --- Render Helpers ------------------------------------------------ */
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -213,6 +271,154 @@
     return out.join('');
   }
 
+  /* --- MODO INSTALACION / SITE-SURVEY RF EN VIVO --------------------- */
+  let lastInstReport = null;
+
+  function renderInstallReport(r) {
+    lastInstReport = r;
+    const verdicts = [
+      { cls: 'v0', col: '#ef4444', title: 'SIN ENLACE / DEMASIADO LEJOS',
+        adv: 'Enlace insuficiente o cortado. Acercate hacia el ultimo nodo instalado o coloca un nodo repetidor intermedio.' },
+      { cls: 'v1', col: '#f59e0b', title: 'ZONA LIMITE / INESTABLE',
+        adv: 'Aqui el nodo puede conectarse y desconectarse al pasar personas o cerrar puertas. Retrocede 3 a 10 metros hasta ver verde.' },
+      { cls: 'v2', col: '#22c55e', title: 'PUNTO OPTIMO PARA INSTALAR',
+        adv: 'Enlace fiel, estable y con buen aprovechamiento de alcance. Puedes fijar este nodo aqui con seguridad.' },
+      { cls: 'v3', col: '#38bdf8', title: 'SENAL EXCELENTE (MUY CERCA)',
+        adv: 'Senal sobrada. Si quieres cubrir mayor distancia, puedes seguir alejandote despacio hasta ver zona OPTIMA.' }
+    ];
+    const v = verdicts[r.verdict] || verdicts[0];
+
+    $('instBanner').className = 'instBanner ' + v.cls;
+    $('instScore').textContent = r.score + '%';
+    $('instScore').style.color = v.col;
+    $('instBar').style.width = r.score + '%';
+    $('instBar').style.background = v.col;
+    $('instVerdict').textContent = v.title;
+    $('instVerdict').style.color = v.col;
+    $('instAdvice').textContent = v.adv;
+
+    const rssiTxt = r.avgRssi > -120 ? (r.avgRssi + ' dBm') : 'Sin senal';
+    const margin  = r.avgRssi > -120 ? (r.avgRssi - (-90)) + ' dB margen' : 'Fuera de rango';
+    const hopTxt  = r.anchorId ? (r.anchorHops === 0 ? 'Enlace directo' : `${r.anchorHops} salto(s)`) : 'Sin vecinos';
+
+    $('instKpis').innerHTML =
+      kpi(rssiTxt, 'Senal Promedio', margin) +
+      kpi(r.pdrPct + '%', 'Fidelidad PDR', `${r.replies}/${r.samples} sondeos OK`) +
+      kpi('±' + r.jitterDb + ' dB', 'Estabilidad', r.jitterDb <= 8 ? 'Muy estable' : r.jitterDb <= 15 ? 'Moderada' : 'Rebotando') +
+      kpi(r.replies ? r.avgRttMs + ' ms' : '--', 'Latencia RTT', `${esc(r.anchorName)} · ${hopTxt}`);
+
+    // Grafica SVG de senal RF en vivo (-105 dBm a -40 dBm)
+    const hist = r.hist || [];
+    const yOf = dbm => {
+      const clamped = Math.max(-105, Math.min(-40, dbm));
+      return 102 - ((clamped + 105) / 65) * 92;
+    };
+    const y62 = yOf(-62).toFixed(1), y76 = yOf(-76).toFixed(1), y85 = yOf(-85).toFixed(1);
+    let svg = `
+      <rect x="0" y="0" width="360" height="${y62}" fill="rgba(56,189,248,0.08)"/>
+      <rect x="0" y="${y62}" width="360" height="${y76 - y62}" fill="rgba(34,197,94,0.10)"/>
+      <rect x="0" y="${y76}" width="360" height="${y85 - y76}" fill="rgba(245,158,11,0.09)"/>
+      <rect x="0" y="${y85}" width="360" height="${110 - y85}" fill="rgba(239,68,68,0.09)"/>
+      <line x1="0" y1="${y62}" x2="360" y2="${y62}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" opacity="0.6"/>
+      <line x1="0" y1="${y76}" x2="360" y2="${y76}" stroke="#22c55e" stroke-dasharray="4,4" stroke-width="1" opacity="0.7"/>
+      <line x1="0" y1="${y85}" x2="360" y2="${y85}" stroke="#ef4444" stroke-dasharray="4,4" stroke-width="1" opacity="0.7"/>
+      <text x="6" y="${Number(y62) - 3}" fill="#38bdf8" font-size="9">-62 dBm</text>
+      <text x="6" y="${Number(y76) - 3}" fill="#4ade80" font-size="9">-76 dBm (Optimo)</text>
+      <text x="6" y="${Number(y85) - 3}" fill="#f87171" font-size="9">-85 dBm (Corte)</text>`;
+
+    if (hist.length >= 2) {
+      const pts = hist.map((val, i) => `${((i / Math.max(1, hist.length - 1)) * 344 + 8).toFixed(1)},${yOf(val).toFixed(1)}`).join(' ');
+      svg += `<polyline points="${pts}" fill="none" stroke="${v.col}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+      const lastX = 352, lastY = yOf(hist[hist.length - 1]).toFixed(1);
+      svg += `<circle cx="${lastX}" cy="${lastY}" r="4.5" fill="${v.col}"/>`;
+    } else {
+      svg += `<text x="180" y="60" text-anchor="middle" fill="#8a9bb5" font-size="11">Recolectando sondeos RF...</text>`;
+    }
+    $('rfSvg').innerHTML = svg;
+    playGuideBeep(r.verdict);
+  }
+
+  async function pollInstall() {
+    if (!instRunning) return;
+    try {
+      const r = await apiGet('/api/install');
+      renderInstallReport(r);
+    } catch (e) {}
+  }
+
+  $('btnInstToggle').onclick = async () => {
+    if (instRunning) {
+      stopInstallProbe();
+      return;
+    }
+    instRunning = true;
+    $('btnInstToggle').textContent = 'Detener Medicion';
+    $('btnInstToggle').classList.remove('pri');
+    $('btnInstToggle').classList.add('sos');
+    await apiPost('/api/install/start', {}).catch(() => {});
+    await pollInstall();
+    instTimer = setInterval(pollInstall, 700);
+  };
+
+  $('btnAudioGuide').onclick = () => {
+    audioGuide = !audioGuide;
+    $('btnAudioGuide').textContent = 'Audio Guia: ' + (audioGuide ? 'ON' : 'OFF');
+    $('btnAudioGuide').classList.toggle('act', audioGuide);
+    if (audioGuide) playGuideBeep(2);
+  };
+
+  $('simDistSlider').oninput = e => {
+    const m = e.target.value;
+    $('simDistLbl').textContent = m + ' m';
+    window.SemillaSim.setSimDist(m);
+  };
+
+  function renderDeployLog() {
+    if (!deployLog.length) {
+      $('instLogArea').innerHTML = '<div class="empty">Aun no has fijado nodos en esta sesion.</div>';
+      return;
+    }
+    $('instLogArea').innerHTML = `<table class="tbl"><thead><tr><th>Nodo</th><th>Ancla</th><th>Senal</th><th>PDR</th><th>Estado</th></tr></thead><tbody>` +
+      deployLog.map(x => `<tr><td><b>${esc(x.name)}</b> (#${x.id})</td><td>${esc(x.anchor)}</td><td>${x.rssi} dBm</td><td>${x.pdr}%</td><td>${esc(x.verdict)}</td></tr>`).join('') +
+      `</tbody></table>`;
+  }
+
+  $('btnInstFixNode').onclick = async () => {
+    const nid = $('instNewId').value;
+    const nm  = $('instNewName').value.trim().slice(0, 15);
+    if (!nid || !nm) { alert('Indica el numero de nodo y su nombre/ubicacion.'); return; }
+    $('btnInstFixNode').disabled = true;
+    const r = await apiPost('/api/admin/node', { targetId: '0', newId: nid, name: nm });
+    $('btnInstFixNode').disabled = false;
+    if (r.ok) {
+      const rep = lastInstReport || { avgRssi: -127, pdrPct: 100, anchorName: 'Base', verdict: 2 };
+      const vNames = ['Sin enlace', 'Limite', 'Optimo', 'Excelente'];
+      deployLog.unshift({
+        id: nid, name: nm,
+        anchor: rep.anchorId ? `${rep.anchorName} (#${rep.anchorId})` : 'Base inicial',
+        rssi: rep.avgRssi > -120 ? rep.avgRssi : '--',
+        pdr: rep.samples ? rep.pdrPct : 100,
+        verdict: rep.samples ? (vNames[rep.verdict] || 'OK') : 'Base'
+      });
+      localStorage.setItem('semilla_deploy_log', JSON.stringify(deployLog.slice(0, 20)));
+      renderDeployLog();
+      const msgEl = $('instSavedMsg');
+      msgEl.innerHTML = `<b>Nodo #${nid} (${esc(nm)}) fijado y guardado en NVS.</b> Ahora enciende el siguiente ESP32-S3, conectate a su Wi-Fi y continua caminando.`;
+      msgEl.classList.remove('hidden');
+      $('instNewId').value = Number(nid) + 1;
+      $('instNewName').value = `Nodo ${Number(nid) + 1}`;
+      setTimeout(poll, 700);
+    } else {
+      alert(r.error || 'Error guardando configuracion.');
+    }
+  };
+
+  $('btnClearLog').onclick = () => {
+    deployLog = [];
+    localStorage.removeItem('semilla_deploy_log');
+    renderDeployLog();
+  };
+
   /* --- Render Dashboard ---------------------------------------------- */
   function renderSensors(d) {
     let pills = `<button class="nsel ${selNode === 'local' ? 'act' : ''}" onclick="window._pickNode('local')">Este nodo (${esc(d.name)})</button>`;
@@ -253,7 +459,7 @@
     const i2cBar = i2cList.length ? `<div class="chips" style="margin-bottom:10px"><span class="chip hop">I2C Plug&amp;Play: <b>${i2cList.join(', ')}</b></span></div>` : '';
 
     if (!cards.length) {
-      $('sensArea').innerHTML = i2cBar + `<div class="empty"><b>${esc(label)}</b> esta en modo solo-red (sin sensores fisicos).<br>Desde <b>Administrador</b> puedes activar <b>Modo Demo Sensores</b> para probar las tarjetas.</div>`;
+      $('sensArea').innerHTML = i2cBar + `<div class="empty"><b>${esc(label)}</b> esta en modo solo-red (sin sensores fisicos).<br>Usa la pestana <b>Instalar</b> para desplegar tus nodos o activa <b>Modo Demo</b> en <b>Admin</b>.</div>`;
       $('sparkBox').classList.add('hidden');
     } else {
       $('sensArea').innerHTML = i2cBar + `<div class="sgrid">${cards.join('')}</div>`;
@@ -487,7 +693,7 @@
     const r = await apiPost('/api/admin/node', params);
     $('btnApplyNode').disabled = false;
     if (r.ok) {
-      showAdmFeedback('Comando administrativo enviado por la malla (QoS Critico). Los cambios se reflejan en segundos.');
+      showAdmFeedback('Comando administrativo enviado por la malla (QoS Critico).');
       setTimeout(poll, 700);
     } else {
       showAdmFeedback(r.error || 'Error al aplicar cambios.', true);
@@ -586,20 +792,22 @@
     window.open(baseUrl + '/api/csv?token=' + encodeURIComponent(token), '_blank');
   };
 
-  /* --- Modal QR & Descarga APK --------------------------------------- */
+  /* --- Modal Guia iPhone & QR ---------------------------------------- */
   function openQrModal() {
-    let webUrl = location.href.split('#')[0];
-    let apkUrl = GITHUB_REPO_DEFAULT + '/releases/latest/download/Semilla-App.apk';
-    // Si estamos corriendo en GitHub Pages (<user>.github.io/<repo>/), construir URL exacta del Release!
-    if (location.hostname.endsWith('.github.io')) {
-      const user = location.hostname.replace('.github.io', '');
-      const repo = location.pathname.split('/').filter(Boolean)[0] || 'Semilla-Mesh';
-      apkUrl = `https://github.com/${user}/${repo}/releases/latest/download/Semilla-App.apk`;
+    $('qrOnlineBox').classList.toggle('hidden', IS_LOCAL_ESP);
+    if (!IS_LOCAL_ESP) {
+      let webUrl = location.href.split('#')[0];
+      let apkUrl = GITHUB_REPO_DEFAULT + '/releases/latest/download/Semilla-App.apk';
+      if (location.hostname.endsWith('.github.io')) {
+        const user = location.hostname.replace('.github.io', '');
+        const repo = location.pathname.split('/').filter(Boolean)[0] || 'Semilla-Mesh';
+        apkUrl = `https://github.com/${user}/${repo}/releases/latest/download/Semilla-App.apk`;
+      }
+      const targetQr = location.hostname.endsWith('.github.io') ? apkUrl : webUrl;
+      $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(targetQr);
+      $('apkLink').href = apkUrl;
+      $('webLink').href = webUrl;
     }
-    const targetQr = location.hostname.endsWith('.github.io') ? apkUrl : webUrl;
-    $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(targetQr);
-    $('apkLink').href = apkUrl;
-    $('webLink').href = webUrl;
     $('qrModal').classList.remove('hidden');
   }
   $('btnQr').onclick = openQrModal;

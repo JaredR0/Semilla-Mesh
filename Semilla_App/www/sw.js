@@ -1,4 +1,4 @@
-const CACHE = 'semilla-app-v2.1';
+const CACHE = 'semilla-app-v2.2';
 const ASSETS = ['./', './index.html', './styles.css', './simulator.js', './app.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {

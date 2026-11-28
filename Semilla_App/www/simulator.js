@@ -32,6 +32,8 @@ window.SemillaSim = (() => {
   let pings = [];
   let pingId = 0;
   let txNorm = 48, txHigh = 9, txCrit = 2, relayed = 19, ackRx = 8, ackTx = 7;
+  let instActive = false, simDistM = 32;
+  let instHist = [];
 
   function makeTel(id, sim) {
     const t = (Date.now() - startMs) / 1000;
@@ -130,6 +132,43 @@ window.SemillaSim = (() => {
       if (params.viewerPass && params.viewerPass.length >= 4) viewerPass = params.viewerPass;
       if (params.requireLogin !== undefined) requireLogin = params.requireLogin === '1';
       return { ok: true };
+    },
+    installStart() { instActive = true; instHist = []; return { ok: true }; },
+    installStop()  { instActive = false; return { ok: true }; },
+    setSimDist(m)  { simDistM = Math.max(2, Math.min(120, Number(m) || 32)); },
+    getInstall() {
+      // Simula perdida de trayectoria realista a 2.4 GHz + jitter
+      const baseRssi = Math.round(-45 - 28 * Math.log10(Math.max(2, simDistM) / 2));
+      const noise = Math.round((Math.random() - 0.5) * (simDistM > 60 ? 9 : 4));
+      const curRssi = Math.max(-105, Math.min(-42, baseRssi + noise));
+      const dropProb = simDistM < 45 ? 0.03 : simDistM < 72 ? 0.18 : simDistM < 92 ? 0.48 : 0.85;
+      const got = Math.random() > dropProb;
+      instHist.push(got ? curRssi : -105);
+      if (instHist.length > 20) instHist.shift();
+
+      const valid = instHist.filter(x => x > -100);
+      const samples = instHist.length;
+      const replies = valid.length;
+      const pdrPct  = samples ? Math.round((replies * 100) / samples) : 0;
+      const avgRssi = replies ? Math.round(valid.reduce((a, b) => a + b, 0) / replies) : -127;
+      const jitterDb = replies > 1 ? Math.max(...valid) - Math.min(...valid) : 0;
+      const rssiScore = replies ? Math.max(0, Math.min(100, Math.round((avgRssi + 95) * 100 / 45))) : 0;
+      const score = replies ? Math.round((rssiScore * 60 + pdrPct * 40) / 100) : 0;
+      let verdict = 0;
+      if (replies > 0) {
+        if (pdrPct < 60 || avgRssi <= -85) verdict = 0;
+        else if (pdrPct < 85 || avgRssi <= -77 || jitterDb > 15) verdict = 1;
+        else if (pdrPct >= 90 && avgRssi > -62) verdict = 3;
+        else verdict = 2;
+      }
+      return {
+        active: instActive, samples, replies, pdrPct,
+        lastRssi: got ? curRssi : -105, avgRssi, jitterDb,
+        avgRttMs: replies ? (simDistM > 55 ? 29 : 13) : 0,
+        anchorId: replies ? 2 : 0, anchorName: replies ? 'Nodo 2 - Lab' : 'Ninguno',
+        anchorHops: simDistM > 65 ? 1 : 0,
+        score, verdict, hist: instHist, simDistM
+      };
     }
   };
 })();

@@ -100,6 +100,29 @@ static PendingQosSlot   g_pending[PENDING_QOS_SIZE];
 static PingResult       g_pings[MAX_MESH_NODES];
 static uint16_t         g_lastPingId = 0;
 
+/* --- Estado de Modo Instalacion / Site-Survey RF en vivo ------------- */
+#define INSTALL_PROBE_MS    600UL
+#define INSTALL_IDLE_OFF_MS 25000UL
+
+typedef struct {
+  bool     valid;
+  bool     gotReply;
+  int8_t   rssi;
+  uint16_t rttMs;
+  uint8_t  anchorId;
+  uint8_t  hops;
+} InstallSample;
+
+static bool          g_instActive    = false;
+static uint32_t      g_instTouchMs   = 0;
+static uint32_t      g_instLastTxMs  = 0;
+static uint16_t      g_instProbeId   = 0;
+static InstallSample g_instWin[INSTALL_WIN_LEN];
+static uint8_t       g_instHead      = 0;
+static uint8_t       g_instCount     = 0;
+static InstallSample g_instCur       = {};
+static bool          g_instCurOpen   = false;
+
 static MeshStats        g_stats;
 static volatile uint32_t g_phyTxOk   = 0;
 static volatile uint32_t g_phyTxFail = 0;
@@ -650,8 +673,29 @@ static void handleIncomingFrame(const MeshFrame &rx) {
         if (rx.payloadLen >= sizeof(PingPayload) && h.dstId == g_myId) {
           PingPayload pong;
           memcpy(&pong, rx.payload, sizeof(pong));
+          uint32_t rtt = millis() - pong.originMs;
+          uint16_t rtt16 = (uint16_t)(rtt > 65000 ? 65000 : rtt);
+
+          // A) Respuesta para sonda rapida de Modo Instalacion
+          if (g_instActive && g_instCurOpen && pong.pingId == g_instProbeId) {
+            if (xSemaphoreTake(muxNet, pdMS_TO_TICKS(50)) == pdTRUE) {
+              // Preferir menos saltos, y a igualdad de saltos mejor RSSI
+              if (!g_instCur.gotReply ||
+                  h.hops < g_instCur.hops ||
+                  (h.hops == g_instCur.hops && rx.rxRssi > g_instCur.rssi)) {
+                g_instCur.valid    = true;
+                g_instCur.gotReply = true;
+                g_instCur.rssi     = rx.rxRssi;
+                g_instCur.rttMs    = rtt16;
+                g_instCur.anchorId = h.originId;
+                g_instCur.hops     = h.hops;
+              }
+              xSemaphoreGive(muxNet);
+            }
+          }
+
+          // B) Respuesta para Ping manual en pestana Red & QoS
           if (pong.pingId == g_lastPingId) {
-            uint32_t rtt = millis() - pong.originMs;
             if (xSemaphoreTake(muxNet, pdMS_TO_TICKS(80)) == pdTRUE) {
               int idx = -1;
               for (int i = 0; i < MAX_MESH_NODES; i++) {
@@ -661,7 +705,7 @@ static void handleIncomingFrame(const MeshFrame &rx) {
               if (idx >= 0) {
                 g_pings[idx].active = true;
                 g_pings[idx].nodeId = h.originId;
-                g_pings[idx].rttMs  = (uint16_t)(rtt > 65000 ? 65000 : rtt);
+                g_pings[idx].rttMs  = rtt16;
                 g_pings[idx].hops   = h.hops;
                 g_pings[idx].rssi   = rx.rxRssi;
                 NodeRecord *n = findOrAllocNodeUnlocked(h.originId);
@@ -1075,6 +1119,51 @@ void meshTick() {
     sendBeacon();
   }
 
+  // 5b. Sonda RF rapida del Modo Instalacion (cada 600 ms mientras este activo)
+  if (g_instActive) {
+    if (now - g_instTouchMs >= INSTALL_IDLE_OFF_MS) {
+      g_instActive  = false;
+      g_instCurOpen = false;
+    } else if (now - g_instLastTxMs >= INSTALL_PROBE_MS) {
+      // Cerrar muestra anterior en la ventana deslizante
+      if (g_instCurOpen && xSemaphoreTake(muxNet, pdMS_TO_TICKS(50)) == pdTRUE) {
+        g_instCur.valid = true;
+        g_instWin[g_instHead] = g_instCur;
+        g_instHead = (g_instHead + 1) % INSTALL_WIN_LEN;
+        if (g_instCount < INSTALL_WIN_LEN) g_instCount++;
+        xSemaphoreGive(muxNet);
+      }
+
+      // Iniciar nueva sonda rapida
+      g_instLastTxMs = now;
+      g_instProbeId  = nextSeq();
+      memset(&g_instCur, 0, sizeof(g_instCur));
+      g_instCur.rssi = -105;
+      g_instCurOpen  = true;
+
+      MeshFrame f = {};
+      f.hdr.magic     = MESH_MAGIC;
+      f.hdr.version   = MESH_PROTO_VERSION;
+      f.hdr.type      = PKT_PING;
+      f.hdr.qos       = QOS_HIGH;
+      f.hdr.originId  = g_myId;
+      f.hdr.lastHopId = g_myId;
+      f.hdr.dstId     = MESH_DST_BROADCAST;
+      f.hdr.ttl       = MESH_MAX_TTL;
+      f.hdr.bootId    = g_myBootId;
+      f.hdr.seq       = g_instProbeId;
+
+      PingPayload p = {};
+      p.pingId   = g_instProbeId;
+      p.originMs = now;
+      memcpy(f.payload, &p, sizeof(p));
+      f.payloadLen = sizeof(p);
+
+      dedupCheckAndAdd(f.hdr.originId, f.hdr.bootId, f.hdr.seq);
+      enqueueTx(f);
+    }
+  }
+
   // 6. Store-and-forward suave
   if (now - g_lastFlushMs >= 300UL && storagePending() > 0) {
     bool hasNeighbors = false;
@@ -1202,4 +1291,121 @@ uint8_t meshSnapshotPings(PingResult *outArr, uint8_t maxCount, uint16_t *pingId
   }
   xSemaphoreGive(muxNet);
   return n;
+}
+
+/* --- API de Modo Instalacion / Site-Survey RF en vivo ---------------- */
+void meshInstallSetActive(bool enabled) {
+  if (muxNet && xSemaphoreTake(muxNet, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (enabled && !g_instActive) {
+      memset(g_instWin, 0, sizeof(g_instWin));
+      memset(&g_instCur, 0, sizeof(g_instCur));
+      g_instHead     = 0;
+      g_instCount    = 0;
+      g_instCurOpen  = false;
+      g_instLastTxMs = 0;
+    }
+    g_instActive  = enabled;
+    g_instTouchMs = millis();
+    if (!enabled) g_instCurOpen = false;
+    xSemaphoreGive(muxNet);
+  }
+}
+
+void meshInstallTouch() {
+  if (g_instActive) g_instTouchMs = millis();
+}
+
+void meshInstallGetReport(InstallReport &out) {
+  memset(&out, 0, sizeof(out));
+  out.lastRssi = -127;
+  out.avgRssi  = -127;
+  strncpy(out.anchorName, "Ninguno", sizeof(out.anchorName) - 1);
+
+  if (!muxNet || xSemaphoreTake(muxNet, pdMS_TO_TICKS(80)) != pdTRUE) return;
+
+  out.active = g_instActive;
+  uint8_t cnt = g_instCount;
+  // Incluir muestra en curso si ya recibio respuesta para respuesta instantanea
+  bool includeCur = (g_instCurOpen && g_instCur.gotReply);
+
+  int32_t rssiSum = 0, rttSum = 0;
+  int8_t  minR = 0, maxR = -127;
+  uint8_t replies = 0;
+  uint8_t lastAnchor = 0, lastHops = 0;
+  int8_t  lastRssi = -105;
+
+  uint8_t start = (cnt < INSTALL_WIN_LEN) ? 0 : g_instHead;
+  for (uint8_t i = 0; i < cnt; i++) {
+    uint8_t idx = (start + i) % INSTALL_WIN_LEN;
+    const InstallSample &s = g_instWin[idx];
+    out.rssiHist[out.histCount++] = s.gotReply ? s.rssi : -105;
+    if (s.gotReply) {
+      replies++;
+      rssiSum += s.rssi;
+      rttSum  += s.rttMs;
+      if (replies == 1 || s.rssi < minR) minR = s.rssi;
+      if (replies == 1 || s.rssi > maxR) maxR = s.rssi;
+      lastRssi   = s.rssi;
+      lastAnchor = s.anchorId;
+      lastHops   = s.hops;
+    }
+  }
+
+  uint8_t totalSamples = cnt;
+  if (includeCur) {
+    totalSamples++;
+    replies++;
+    rssiSum += g_instCur.rssi;
+    rttSum  += g_instCur.rttMs;
+    if (replies == 1 || g_instCur.rssi < minR) minR = g_instCur.rssi;
+    if (replies == 1 || g_instCur.rssi > maxR) maxR = g_instCur.rssi;
+    lastRssi   = g_instCur.rssi;
+    lastAnchor = g_instCur.anchorId;
+    lastHops   = g_instCur.hops;
+    if (out.histCount < INSTALL_WIN_LEN) {
+      out.rssiHist[out.histCount++] = g_instCur.rssi;
+    } else {
+      memmove(out.rssiHist, out.rssiHist + 1, INSTALL_WIN_LEN - 1);
+      out.rssiHist[INSTALL_WIN_LEN - 1] = g_instCur.rssi;
+    }
+  }
+
+  out.samples = totalSamples;
+  out.replies = replies;
+  out.pdrPct  = (totalSamples > 0) ? (uint8_t)((replies * 100U) / totalSamples) : 0;
+
+  if (replies > 0) {
+    out.lastRssi   = lastRssi;
+    out.avgRssi    = (int8_t)(rssiSum / replies);
+    out.jitterDb   = (uint8_t)((maxR > minR) ? (maxR - minR) : 0);
+    out.avgRttMs   = (uint16_t)(rttSum / replies);
+    out.anchorId   = lastAnchor;
+    out.anchorHops = lastHops;
+    NodeRecord *an = findOrAllocNodeUnlocked(lastAnchor);
+    if (an) {
+      strncpy(out.anchorName, an->name, sizeof(out.anchorName) - 1);
+    } else {
+      snprintf(out.anchorName, sizeof(out.anchorName), "Semilla-%u", lastAnchor);
+    }
+
+    // Indice compuesto 0..100 (60% senal RSSI + 40% PDR en ventana corta)
+    int rssiScore = constrain(((int)out.avgRssi + 95) * 100 / 45, 0, 100);
+    out.score = (uint8_t)((rssiScore * 60 + (int)out.pdrPct * 40) / 100);
+
+    // Veredicto de ingenieria para posicionamiento de nodos
+    if (out.pdrPct < 60 || out.avgRssi <= -85) {
+      out.verdict = 0;  // SIN ENLACE / DEMASIADO LEJOS
+    } else if (out.pdrPct < 85 || out.avgRssi <= -77 || out.jitterDb > 15) {
+      out.verdict = 1;  // LIMITE / INESTABLE — acércate unos metros
+    } else if (out.pdrPct >= 90 && out.avgRssi > -62 && out.anchorHops == 0) {
+      out.verdict = 3;  // EXCELENTE — muy cerca, puedes alejarte mas
+    } else {
+      out.verdict = 2;  // OPTIMO — punto ideal para instalar!
+    }
+  } else {
+    out.score   = 0;
+    out.verdict = 0;
+  }
+
+  xSemaphoreGive(muxNet);
 }

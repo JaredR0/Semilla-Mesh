@@ -19,7 +19,8 @@ body {
   color: var(--tx);
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   min-height: 100vh;
-  padding: 14px 12px 36px;
+  padding: calc(14px + env(safe-area-inset-top)) 12px calc(36px + env(safe-area-inset-bottom));
+  -webkit-tap-highlight-color: transparent;
 }
 .wrap { max-width: 1020px; margin: 0 auto; }
 .hidden { display: none !important; }
@@ -227,3 +228,24 @@ body {
   border-radius: 16px; padding: 20px; text-align: center;
 }
 .qrImg { background: #fff; padding: 12px; border-radius: 12px; width: 210px; height: 210px; margin: 12px auto; display: block; }
+
+/* Modo Instalacion / Site-Survey RF */
+.instBanner {
+  border-radius: 14px; padding: 16px; margin-bottom: 12px; text-align: center;
+  border: 2px solid var(--line); background: var(--bg2); transition: .25s;
+}
+.instBanner.v3 { border-color: #38bdf8; background: rgba(56,189,248,.13); }
+.instBanner.v2 { border-color: #22c55e; background: rgba(34,197,94,.16); box-shadow: 0 0 24px rgba(34,197,94,.18); }
+.instBanner.v1 { border-color: #f59e0b; background: rgba(245,158,11,.15); }
+.instBanner.v0 { border-color: #ef4444; background: rgba(239,68,68,.15); }
+.instScore { font-size: 46px; font-weight: 900; line-height: 1; letter-spacing: -1px; }
+.instVerdict { font-size: 16px; font-weight: 800; margin-top: 6px; text-transform: uppercase; letter-spacing: .5px; }
+.instAdvice { font-size: 13px; color: var(--tx); opacity: .92; margin-top: 5px; line-height: 1.45; }
+.instMeter { height: 10px; border-radius: 8px; background: rgba(255,255,255,.1); overflow: hidden; margin: 12px auto 4px; max-width: 340px; }
+.instMeter > i { display: block; height: 100%; border-radius: 8px; transition: width .25s, background .25s; }
+.instSteps { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.istep { background: var(--bg2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; font-size: 12px; }
+.istep b { display: block; color: var(--ac); font-size: 11px; text-transform: uppercase; margin-bottom: 2px; }
+.rfChartBox { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 10px; }
+.rfChartBox svg { width: 100%; height: 110px; display: block; }
+

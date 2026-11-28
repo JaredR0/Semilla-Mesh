@@ -26,11 +26,23 @@
 #include "storage.h"
 #include "transport.h"
 #include "i2c_plugplay.h"
+#include "app_bundle.h"
 
 #include <WiFi.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 
 static WebServer server(WEB_PORT);
+#if ENABLE_CAPTIVE_PORTAL
+static DNSServer dnsServer;
+#endif
+
+static const char ICON_SVG[] PROGMEM =
+  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'>"
+  "<rect width='128' height='128' rx='28' fill='#080d16'/>"
+  "<circle cx='64' cy='64' r='36' fill='#38bdf8'/>"
+  "<text x='64' y='77' text-anchor='middle' fill='#04121f' font-family='sans-serif' font-weight='900' font-size='44'>S</text>"
+  "</svg>";
 
 /* --- Gestor ligero de sesiones en RAM (hasta 6 tokens activos) ------- */
 #define MAX_SESSIONS     6
@@ -146,14 +158,34 @@ static String createSession(const char *user, AuthRole role) {
   return String(s.token);
 }
 
-/* --- GET / (descubrimiento sin credenciales) ------------------------- */
+/* --- GET / (sirve Semilla App v2.2 comprimida GZIP — 100% sin internet) */
 static void handleRoot() {
+  sendCorsHeaders();
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html; charset=utf-8",
+                reinterpret_cast<const char *>(APP_BUNDLE_GZ),
+                APP_BUNDLE_GZ_LEN);
+}
+
+static void handleIcon() {
+  server.sendHeader("Cache-Control", "public, max-age=86400");
+  server.send_P(200, "image/svg+xml", ICON_SVG);
+}
+
+static void handleCaptiveRedirect() {
+  server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
+  server.send(302, "text/plain", "");
+}
+
+/* --- GET /api/info (descubrimiento JSON sin credenciales) ------------ */
+static void handleInfo() {
   NodeConfig cfg;
   meshGetConfig(cfg);
   char name[NODE_NAME_LEN];
   meshGetMyName(name, sizeof(name));
 
-  String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"2.1\"";
+  String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"2.2\"";
   j += ",\"id\":" + String(meshMyId());
   j += ",\"name\":"; appendJsonEscaped(j, name);
   j += ",\"radio\":"; appendJsonEscaped(j, transportName());
@@ -429,6 +461,49 @@ static void handlePing() {
   sendJson(200, "{\"ok\":true,\"pingId\":" + String(pid) + "}");
 }
 
+/* --- Modo Instalacion / Site-Survey RF en vivo ----------------------- */
+static void handleInstallStart() {
+  if (!requireRole(ROLE_VIEWER)) return;
+  meshInstallSetActive(true);
+  sendJson(200, "{\"ok\":true,\"active\":true}");
+}
+
+static void handleInstallStop() {
+  if (!requireRole(ROLE_VIEWER)) return;
+  meshInstallSetActive(false);
+  sendJson(200, "{\"ok\":true,\"active\":false}");
+}
+
+static void handleInstallGet() {
+  if (!requireRole(ROLE_VIEWER)) return;
+  meshInstallTouch();
+  InstallReport r;
+  meshInstallGetReport(r);
+
+  String j;
+  j.reserve(384);
+  j += "{\"active\":";     j += (r.active ? "true" : "false");
+  j += ",\"samples\":"     + String(r.samples);
+  j += ",\"replies\":"     + String(r.replies);
+  j += ",\"pdrPct\":"      + String(r.pdrPct);
+  j += ",\"lastRssi\":"    + String((int)r.lastRssi);
+  j += ",\"avgRssi\":"     + String((int)r.avgRssi);
+  j += ",\"jitterDb\":"    + String(r.jitterDb);
+  j += ",\"avgRttMs\":"    + String(r.avgRttMs);
+  j += ",\"anchorId\":"    + String(r.anchorId);
+  j += ",\"anchorName\":"; appendJsonEscaped(j, r.anchorName);
+  j += ",\"anchorHops\":"  + String(r.anchorHops);
+  j += ",\"score\":"       + String(r.score);
+  j += ",\"verdict\":"     + String(r.verdict);
+  j += ",\"hist\":[";
+  for (uint8_t i = 0; i < r.histCount; i++) {
+    if (i) j += ",";
+    j += String((int)r.rssiHist[i]);
+  }
+  j += "]}";
+  sendJson(200, j);
+}
+
 /* --- POST /api/time (sincroniza hora de la App a toda la malla) ------ */
 static void handleTime() {
   if (!requireRole(ROLE_VIEWER)) return;
@@ -530,21 +605,39 @@ void webBegin() {
   const char *hdrKeys[] = {"X-Auth-Token", "Authorization"};
   server.collectHeaders(hdrKeys, 2);
 
-  server.on("/",               HTTP_GET,     handleRoot);
-  server.on("/api/login",      HTTP_POST,    handleLogin);
-  server.on("/api/logout",     HTTP_POST,    handleLogout);
-  server.on("/api/state",      HTTP_GET,     handleState);
-  server.on("/api/msg",        HTTP_POST,    handleMsg);
-  server.on("/api/ping",       HTTP_POST,    handlePing);
-  server.on("/api/time",       HTTP_POST,    handleTime);
-  server.on("/api/csv",        HTTP_GET,     handleCsv);
-  server.on("/api/admin/node", HTTP_POST,    handleAdminNode);
-  server.on("/api/admin/auth", HTTP_POST,    handleAdminAuth);
+#if ENABLE_CAPTIVE_PORTAL
+  dnsServer.start(53, "*", WiFi.softAPIP());
+#endif
 
-  // Responder CORS preflight OPTIONS para cualquier ruta
+  server.on("/",                  HTTP_GET,  handleRoot);
+  server.on("/index.html",        HTTP_GET,  handleRoot);
+  server.on("/icon.svg",          HTTP_GET,  handleIcon);
+  server.on("/api/info",          HTTP_GET,  handleInfo);
+  server.on("/api/login",         HTTP_POST, handleLogin);
+  server.on("/api/logout",        HTTP_POST, handleLogout);
+  server.on("/api/state",         HTTP_GET,  handleState);
+  server.on("/api/msg",           HTTP_POST, handleMsg);
+  server.on("/api/ping",          HTTP_POST, handlePing);
+  server.on("/api/install/start", HTTP_POST, handleInstallStart);
+  server.on("/api/install/stop",  HTTP_POST, handleInstallStop);
+  server.on("/api/install",       HTTP_GET,  handleInstallGet);
+  server.on("/api/time",          HTTP_POST, handleTime);
+  server.on("/api/csv",           HTTP_GET,  handleCsv);
+  server.on("/api/admin/node",    HTTP_POST, handleAdminNode);
+  server.on("/api/admin/auth",    HTTP_POST, handleAdminAuth);
+
+  // Portal Cautivo para iPhone (iOS) y Android — sin internet!
+  server.on("/generate_204",        handleCaptiveRedirect);
+  server.on("/hotspot-detect.html", handleCaptiveRedirect);
+  server.on("/fwlink",              handleCaptiveRedirect);
+
   server.onNotFound([]() {
     if (server.method() == HTTP_OPTIONS) { handleOptions(); return; }
-    sendJson(404, "{\"error\":\"Endpoint no encontrado\"}");
+    if (server.uri().startsWith("/api/")) {
+      sendJson(404, "{\"error\":\"Endpoint no encontrado\"}");
+    } else {
+      handleCaptiveRedirect();
+    }
   });
 
   server.begin();
@@ -556,4 +649,9 @@ void webBegin() {
                 DEFAULT_VIEWER_USER, DEFAULT_VIEWER_PASS);
 }
 
-void webHandle() { server.handleClient(); }
+void webHandle() {
+#if ENABLE_CAPTIVE_PORTAL
+  dnsServer.processNextRequest();
+#endif
+  server.handleClient();
+}

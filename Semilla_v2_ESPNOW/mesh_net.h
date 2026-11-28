@@ -48,6 +48,26 @@ typedef struct {
   int8_t   rssi;
 } PingResult;
 
+#define INSTALL_WIN_LEN  20
+
+typedef struct {
+  bool     active;
+  uint8_t  samples;              // muestras recolectadas (0..20)
+  uint8_t  replies;              // cuantas recibieron respuesta
+  uint8_t  pdrPct;               // 0..100% en ventana deslizante
+  int8_t   lastRssi;             // ultimo RSSI dBm (-127 si sin enlace)
+  int8_t   avgRssi;              // promedio dBm de respuestas validas
+  uint8_t  jitterDb;             // variacion (max - min) dB -> estabilidad
+  uint16_t avgRttMs;             // latencia promedio ms
+  uint8_t  anchorId;             // nodo ancla mas fuerte que respondio
+  char     anchorName[NODE_NAME_LEN];
+  uint8_t  anchorHops;           // 0 = directo, >=1 = multi-salto
+  uint8_t  score;                // 0..100 indice compuesto de calidad
+  uint8_t  verdict;              // 0=NO_LINK, 1=LIMIT, 2=OPTIMAL, 3=EXCELLENT
+  int8_t   rssiHist[INSTALL_WIN_LEN];
+  uint8_t  histCount;
+} InstallReport;
+
 void     meshInitIdentity();
 bool     meshBegin();
 void     meshTick();
@@ -55,6 +75,11 @@ void     meshTick();
 bool     meshPublishTelemetry(const TelemetryPayload &tel);
 bool     meshSendChat(const char *text, bool isSos, uint8_t dstId = MESH_DST_BROADCAST);
 uint16_t meshTriggerPing();
+
+// Modo Instalacion / Site-Survey RF en vivo (sonda rapida cada 600 ms)
+void     meshInstallSetActive(bool enabled);
+void     meshInstallTouch();   // mantiene viva la sonda mientras la App consulta
+void     meshInstallGetReport(InstallReport &out);
 
 // Administracion remota y sincronizacion de hora (Modo Administrador)
 bool     meshSendAdminCmd(uint8_t targetId, const AdminCmdPayload &cmd);
