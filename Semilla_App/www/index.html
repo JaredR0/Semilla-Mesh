@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#0ea5e9">
+  <title>Semilla Mesh — App &amp; Admin</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- PANTALLA DE CONEXION Y AUTENTICACION -->
+  <div id="authScreen" class="authWrap">
+    <div class="authHead">
+      <div class="authLogo">S</div>
+      <h1>Semilla Mesh v2.1</h1>
+      <p>Dashboard de Sensores, Topologia QoS y Administracion Remota</p>
+    </div>
+
+    <div id="httpsWarn" class="alert hidden">
+      <b>Nota sobre navegadores HTTPS:</b> Si abres esta pagina desde GitHub Pages (<code>https://</code>), el navegador puede bloquear la conexion local a <code>http://192.168.4.1</code>. Para conectar al ESP32 desde celular, descarga el <b>APK de Android</b> con el boton QR/Descargar abajo (o usa el <b>Simulador</b> aqui).
+    </div>
+
+    <div id="authErr" class="alert err hidden"></div>
+
+    <div class="field">
+      <label>Direccion del Nodo Semilla (Wi-Fi Semilla-X)</label>
+      <input id="inpHost" class="inp" value="http://192.168.4.1" placeholder="http://192.168.4.1">
+    </div>
+    <div class="field">
+      <label>Usuario (admin o usuario)</label>
+      <input id="inpUser" class="inp" value="admin" autocomplete="username">
+    </div>
+    <div class="field">
+      <label>Contrasena</label>
+      <input id="inpPass" class="inp" type="password" value="semilla2026" autocomplete="current-password">
+    </div>
+
+    <button id="btnLogin" class="btn pri full">Conectar e Iniciar Sesion</button>
+
+    <div class="divider">o prueba sin hardware</div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <button id="btnSimMode" class="btn adm">Modo Simulador</button>
+      <button id="btnOpenQrLogin" class="btn">QR / Descargar APK</button>
+    </div>
+  </div>
+
+  <!-- APLICACION PRINCIPAL -->
+  <div id="appScreen" class="wrap hidden">
+    <div class="top">
+      <div class="brand">
+        <div class="logo">S</div>
+        <div>
+          <div class="title">
+            <span id="nm">Semilla</span>
+            <span id="rolePill" class="pill adm hidden">Modo Admin</span>
+          </div>
+          <div class="meta">
+            <span class="pill wait" id="stPill"><span class="dot"></span><span id="stTxt">Conectando...</span></span>
+            <span class="pill info" id="radPill">ESP-NOW</span>
+            <span id="idLbl">ID --</span>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btnQr">QR / App</button>
+        <button class="btn" id="btnCsv">CSV</button>
+        <button class="btn" id="btnLogout">Salir</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <div class="tab act" id="tDash">Dashboard</div>
+      <div class="tab" id="tNet">Red &amp; QoS</div>
+      <div class="tab" id="tChat">Mensajes<span class="badge hidden" id="bdg">0</span></div>
+      <div class="tab admTab hidden" id="tAdmin">Administrador</div>
+    </div>
+
+    <!-- TAB 1: DASHBOARD -->
+    <div id="vDash">
+      <div class="card">
+        <div class="ch"><h2>Resumen de la Malla</h2><span class="meta" id="upLbl"></span></div>
+        <div class="kpis" id="kpis"></div>
+      </div>
+
+      <div class="card">
+        <div class="ch">
+          <h2>Monitor de Sensores</h2>
+          <div class="selrow" id="nodePills"></div>
+        </div>
+        <div id="sensArea"></div>
+        <div class="sparkbox hidden" id="sparkBox">
+          <div class="sh"><span id="sparkTitle">Tendencia</span><span id="sparkRange"></span></div>
+          <svg id="sparkSvg" viewBox="0 0 320 64" style="width:100%;height:64px"></svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ch"><h2>Todos los Nodos en la Red</h2><span class="meta" id="nCnt"></span></div>
+        <div class="ngrid" id="nodesGrid"></div>
+      </div>
+    </div>
+
+    <!-- TAB 2: RED & QoS -->
+    <div id="vNet" class="hidden">
+      <div class="card">
+        <div class="ch">
+          <h2>Topologia Multi-Salto en Vivo</h2>
+          <span class="meta">Verde &gt;-65 dBm &middot; Amarillo -65..-80 &middot; Punteado = Multi-salto</span>
+        </div>
+        <div class="topoWrap"><svg id="topoSvg" viewBox="0 0 600 270"></svg></div>
+      </div>
+
+      <div class="card">
+        <div class="ch"><h2>Calidad de Servicio (QoS)</h2></div>
+        <div class="qgrid" id="qosGrid"></div>
+        <div class="kpis" id="qosKpis"></div>
+      </div>
+
+      <div class="card">
+        <div class="ch">
+          <h2>Prueba de Campo (Ping Multi-Salto)</h2>
+          <button class="btn pri" id="btnPing">Lanzar Ping</button>
+        </div>
+        <div id="pingArea"><div class="empty">Pulsa <b>Lanzar Ping</b> para medir latencia (RTT), saltos y dBm de cada nodo.</div></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: MENSAJES -->
+    <div id="vChat" class="hidden">
+      <div class="card">
+        <div class="ch">
+          <h2>Chat de Emergencia Global (QoS)</h2>
+          <span class="meta" id="chatPermLbl">Todos los nodos ven los mensajes</span>
+        </div>
+        <div id="chatBlocked" class="alert hidden"></div>
+        <div id="msgs"></div>
+        <div class="chatbar" id="chatBar">
+          <input id="txt" class="inp" maxlength="159" placeholder="Escribe un mensaje para la malla..." autocomplete="off">
+          <button class="btn pri" id="btnSend">Enviar</button>
+          <button class="btn sos" id="btnSos">SOS</button>
+        </div>
+        <div class="meta" style="justify-content:space-between;margin-top:6px">
+          <span>&#10003; En malla (eco) &middot; &#10003;&#10003; Entregado (ACK QoS)</span>
+          <span id="cnt">159 restantes</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: MODO ADMINISTRADOR -->
+    <div id="vAdmin" class="hidden">
+      <div id="admFeedback" class="alert ok hidden"></div>
+
+      <div class="card">
+        <div class="ch">
+          <h2>Gestion Remota de Nodos (Sin Reprogramar)</h2>
+          <button class="btn" id="btnSyncTime">Sincronizar Reloj a toda la Malla</button>
+        </div>
+
+        <div class="formGrid">
+          <div class="field">
+            <label>Nodo a Configurar</label>
+            <select id="admTarget"></select>
+          </div>
+          <div class="field">
+            <label>Asignar Numero / ID de Nodo (1-250)</label>
+            <input id="admNewId" class="inp" type="number" min="1" max="250" placeholder="Ej: 1">
+          </div>
+          <div class="field">
+            <label>Nombre / Etiqueta del Nodo</label>
+            <input id="admName" class="inp" maxlength="15" placeholder="Ej: Nodo 1 - Lab">
+          </div>
+        </div>
+
+        <div class="toggleList">
+          <div class="trow">
+            <div><strong>Recibir Mensajes</strong><span>Permite ver el chat en este nodo</span></div>
+            <label class="sw"><input type="checkbox" id="polRx" checked><i></i></label>
+          </div>
+          <div class="trow">
+            <div><strong>Enviar Mensajes</strong><span>Apagalo para modo SOLO LECTURA</span></div>
+            <label class="sw"><input type="checkbox" id="polTx" checked><i></i></label>
+          </div>
+          <div class="trow">
+            <div><strong>Repetidor Multi-Salto</strong><span>Retransmite trafico de otros nodos</span></div>
+            <label class="sw"><input type="checkbox" id="polRelay" checked><i></i></label>
+          </div>
+          <div class="trow">
+            <div><strong>Transmitir Telemetria</strong><span>Difunde sensores a la malla</span></div>
+            <label class="sw"><input type="checkbox" id="polTel" checked><i></i></label>
+          </div>
+          <div class="trow">
+            <div><strong>Modo Demo Sensores</strong><span>Datos simulados para pruebas</span></div>
+            <label class="sw"><input type="checkbox" id="polSim"><i></i></label>
+          </div>
+          <div class="trow">
+            <div><strong>Siempre Encendido</strong><span>Apagalo para activar por horario</span></div>
+            <label class="sw"><input type="checkbox" id="polAlways" checked><i></i></label>
+          </div>
+        </div>
+
+        <div id="schedBox" class="formGrid hidden">
+          <div class="field">
+            <label>Hora de Activacion (Modulo Reloj / Malla)</label>
+            <input id="admStart" class="inp" type="time" value="07:00">
+          </div>
+          <div class="field">
+            <label>Hora de Pausa</label>
+            <input id="admEnd" class="inp" type="time" value="19:00">
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button class="btn adm" id="btnApplyNode">Aplicar Cambios por Malla (QoS Critico)</button>
+          <button class="btn sos" id="btnRebootNode">Reiniciar Nodo Seleccionado</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ch"><h2>Seguridad y Autenticacion del Nodo Local</h2></div>
+        <div class="formGrid">
+          <div class="field">
+            <label>Nueva Contrasena de Administrador (opcional)</label>
+            <input id="secAdminPass" class="inp" type="password" placeholder="Minimo 4 caracteres">
+          </div>
+          <div class="field">
+            <label>Nueva Contrasena de Usuario (opcional)</label>
+            <input id="secUserPass" class="inp" type="password" placeholder="Minimo 4 caracteres">
+          </div>
+        </div>
+        <div class="trow" style="margin-bottom:12px">
+          <div><strong>Exigir Login Obligatorio</strong><span>Bloquea acceso anonimo a dashboard y sensores</span></div>
+          <label class="sw"><input type="checkbox" id="secReqLogin" checked><i></i></label>
+        </div>
+        <button class="btn pri" id="btnSaveAuth">Guardar Seguridad</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL QR & DESCARGA -->
+  <div id="qrModal" class="modalBg hidden">
+    <div class="modal">
+      <h2 style="font-size:17px;margin-bottom:6px">Descargar Semilla App (QR)</h2>
+      <p style="font-size:12px;color:var(--dim)">Escanea con tu celular para abrir la App Web o descargar el instalador Android (.APK) para conectar sin restricciones a <code>http://192.168.4.1</code>.</p>
+      <img id="qrImg" class="qrImg" alt="Codigo QR Semilla App">
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+        <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android (Ultima Version)</a>
+        <a id="webLink" class="btn full" target="_blank" rel="noopener">Abrir Enlace Web / GitHub</a>
+        <button id="btnCloseQr" class="btn full">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./simulator.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

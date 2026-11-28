@@ -1,0 +1,7 @@
+.DS_Store
+node_modules/
+Semilla_App/node_modules/
+Semilla_App/android/
+Semilla_App/ios/
+*.log
+/tmp/

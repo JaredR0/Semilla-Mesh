@@ -1,0 +1,13 @@
+{
+  "name": "semilla-app",
+  "version": "2.1.0",
+  "description": "Semilla Mesh v2.1 — Dashboard, Topologia QoS y Modo Administrador Remoto",
+  "scripts": {
+    "serve": "python3 -m http.server 8080 --directory www"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  }
+}

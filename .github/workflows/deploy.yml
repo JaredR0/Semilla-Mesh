@@ -1,0 +1,80 @@
+name: Deploy Semilla App (Pages + Android APK)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy-pages:
+    name: Publish Web App (GitHub Pages)
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'Semilla_App/www'
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-apk:
+    name: Build Android APK (Capacitor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Capacitor & Generate Android Project
+        working-directory: Semilla_App
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+
+      - name: Enable Cleartext HTTP (192.168.4.1) & Network Permissions
+        working-directory: Semilla_App
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+          grep -q "ACCESS_NETWORK_STATE" "$MANIFEST" || sed -i 's/<manifest/<manifest/' "$MANIFEST"
+
+      - name: Build Debug APK
+        working-directory: Semilla_App/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Semilla-App.apk
+
+      - name: Publish Semilla-App.apk to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1-latest
+          name: Semilla App v2.1 (Android APK)
+          body: |
+            Instalador oficial de **Semilla Mesh v2.1** para Android.
+            Permite conectar directamente al Wi-Fi `Semilla-<ID>` (`http://192.168.4.1`) sin bloqueos HTTPS del navegador.
+            - **Admin inicial:** `admin` / `semilla2026`
+            - **Usuario inicial:** `usuario` / `landivar2026`
+          files: Semilla_App/Semilla-App.apk
+          make_latest: true
