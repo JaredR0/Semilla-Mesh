@@ -35,13 +35,7 @@ Al incluir Wi-Fi + ESP-NOW + Bluetooth BLE + SD + LittleFS en el mismo firmware,
 | PSRAM | **OPI PSRAM** |
 | USB CDC On Boot | **Enabled** |
 
-## Cableado del módulo MicroSD (solo en 1 nodo Hub)
+## Ranura MicroSD (solo en 1 nodo Hub)
 
-| Pin MicroSD | GPIO ESP32-S3 |
-|---|---|
-| `CS` | `GPIO 10` |
-| `MOSI` | `GPIO 11` |
-| `SCK` | `GPIO 12` |
-| `MISO` | `GPIO 13` |
-| `VCC` | `5V` (si el módulo trae regulador AMS1117-3.3) o `3.3V` (si es lector directo de 3.3V) |
-| `GND` | `GND` |
+- **Placas ESP32-S3 N16R8 con ranura integrada (detección automática prioritaria, cero cables):** usa `SD_MMC` 1-bit en `CMD=GPIO 38`, `CLK=GPIO 39`, `D0=GPIO 40`.
+- **Respaldo con módulo lector SPI externo (si la placa no trae ranura integrada):** `CS=GPIO 10`, `MOSI=GPIO 11`, `SCK=GPIO 12`, `MISO=GPIO 13`, `VCC`, `GND`.

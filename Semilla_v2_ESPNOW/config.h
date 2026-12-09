@@ -131,7 +131,10 @@
   #define PIN_ADC_MQ135         33
   #define BOARD_NAME            "ESP32"
 #else
-  /* ESP32-S3 (N16R8) — Bus SPI libre del nRF24 reutilizado para MicroSD */
+  /* ESP32-S3 (N16R8) — Ranura MicroSD INTEGRADA (SD_MMC 1-bit) + respaldo SPI externo */
+  #define PIN_SDMMC_CMD         38
+  #define PIN_SDMMC_CLK         39
+  #define PIN_SDMMC_D0          40
   #define PIN_SD_SCK            12
   #define PIN_SD_MISO           13
   #define PIN_SD_MOSI           11

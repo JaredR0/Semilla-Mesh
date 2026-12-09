@@ -9,14 +9,19 @@
 #include <WebServer.h>
 #include <SPI.h>
 #include <SD.h>
+#if defined(PIN_SDMMC_CLK) && defined(SOC_SDMMC_HOST_SUPPORTED)
+  #include <SD_MMC.h>
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
-static SemaphoreHandle_t muxFS   = nullptr;
-static bool              fsOk    = false;
-static bool              sdOk    = false;
-static uint32_t          headIdx = 0;
-static uint32_t          tailIdx = 0;
+static SemaphoreHandle_t muxFS    = nullptr;
+static bool              fsOk     = false;
+static bool              sdOk     = false;
+static bool              sdUseMmc = false;
+static fs::FS           *sdFS     = nullptr;
+static uint32_t          headIdx  = 0;
+static uint32_t          tailIdx  = 0;
 static uint16_t          g_savedMsgCount = 0;
 
 static UserAccount       g_users[MAX_USERS_CACHE];
@@ -92,9 +97,9 @@ static void persistUsersUnlocked() {
       f.close();
     }
   }
-  if (sdOk) {
-    if (!SD.exists(SD_DIR)) SD.mkdir(SD_DIR);
-    File f = SD.open(SD_USERS_FILE, FILE_WRITE);
+  if (sdOk && sdFS) {
+    if (!sdFS->exists(SD_DIR)) sdFS->mkdir(SD_DIR);
+    File f = sdFS->open(SD_USERS_FILE, FILE_WRITE);
     if (f) {
       for (uint8_t i = 0; i < g_userCount; i++) {
         f.write((const uint8_t *)&g_users[i], sizeof(UserAccount));
@@ -129,15 +134,37 @@ bool storageBegin() {
   }
 #endif
 
-  // 2. Auto-detectar MicroSD 32GB por SPI (si esta conectada -> Nodo Servidor!)
+  // 2. Auto-detectar MicroSD: primero ranura integrada SD_MMC (38/39/40), luego respaldo SPI (10/11/12/13)
 #if ENABLE_SD_SERVER
-  spiSD.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-  if (SD.begin(PIN_SD_CS, spiSD, 10000000UL)) {
-    if (SD.cardType() != CARD_NONE) {
+  sdOk = false;
+  sdUseMmc = false;
+  sdFS = nullptr;
+
+#if defined(PIN_SDMMC_CLK) && defined(SOC_SDMMC_HOST_SUPPORTED)
+  SD_MMC.setPins(PIN_SDMMC_CLK, PIN_SDMMC_CMD, PIN_SDMMC_D0);
+  if (SD_MMC.begin("/sdcard", true, true, SDMMC_FREQ_DEFAULT)) {
+    if (SD_MMC.cardType() != CARD_NONE) {
       sdOk = true;
-      if (!SD.exists(SD_DIR)) SD.mkdir(SD_DIR);
-      Serial.printf("[SD] MICROSD DETECTADA -> ESTE NODO ES SERVIDOR HUB! (%lu MB total)\n",
-                    (unsigned long)(SD.cardSize() / (1024ULL * 1024ULL)));
+      sdUseMmc = true;
+      sdFS = &SD_MMC;
+      if (!sdFS->exists(SD_DIR)) sdFS->mkdir(SD_DIR);
+      Serial.printf("[SD] MICROSD INTEGRADA (SD_MMC 38/39/40) -> SERVIDOR HUB! (%lu MB total)\n",
+                    (unsigned long)(SD_MMC.cardSize() / (1024ULL * 1024ULL)));
+    }
+  }
+#endif
+
+  if (!sdOk) {
+    spiSD.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+    if (SD.begin(PIN_SD_CS, spiSD, 10000000UL, "/sd", 5, true)) {
+      if (SD.cardType() != CARD_NONE) {
+        sdOk = true;
+        sdUseMmc = false;
+        sdFS = &SD;
+        if (!sdFS->exists(SD_DIR)) sdFS->mkdir(SD_DIR);
+        Serial.printf("[SD] MICROSD SPI DETECTADA -> SERVIDOR HUB! (%lu MB total)\n",
+                      (unsigned long)(SD.cardSize() / (1024ULL * 1024ULL)));
+      }
     }
   }
   if (!sdOk) {
@@ -157,12 +184,12 @@ bool storageBegin() {
   g_userCount = 0;
   memset(g_users, 0, sizeof(g_users));
   if (fsOk) loadUsersFromFsUnlocked(LittleFS, USERS_FILE);
-  if (sdOk) loadUsersFromFsUnlocked(SD, SD_USERS_FILE);
+  if (sdOk && sdFS) loadUsersFromFsUnlocked(*sdFS, SD_USERS_FILE);
 
   // Contar mensajes respaldados
   g_savedMsgCount = 0;
-  if (sdOk && SD.exists(SD_MSGS_FILE)) {
-    File mf = SD.open(SD_MSGS_FILE, FILE_READ);
+  if (sdOk && sdFS && sdFS->exists(SD_MSGS_FILE)) {
+    File mf = sdFS->open(SD_MSGS_FILE, FILE_READ);
     if (mf) { g_savedMsgCount = (uint16_t)(mf.size() / sizeof(SavedMessage)); mf.close(); }
   } else if (fsOk && LittleFS.exists(MSGS_FILE)) {
     File mf = LittleFS.open(MSGS_FILE, "r");
@@ -182,14 +209,26 @@ bool storageHasSd() { return sdOk; }
 
 uint32_t storageSdTotalMB() {
   if (!sdOk || !lockFS(pdMS_TO_TICKS(100))) return 0;
-  uint32_t mb = (uint32_t)(SD.totalBytes() / (1024ULL * 1024ULL));
+  uint64_t bytes = 0;
+#if defined(PIN_SDMMC_CLK) && defined(SOC_SDMMC_HOST_SUPPORTED)
+  if (sdUseMmc) bytes = SD_MMC.totalBytes();
+  else
+#endif
+  bytes = SD.totalBytes();
+  uint32_t mb = (uint32_t)(bytes / (1024ULL * 1024ULL));
   unlockFS();
   return mb;
 }
 
 uint32_t storageSdUsedMB() {
   if (!sdOk || !lockFS(pdMS_TO_TICKS(100))) return 0;
-  uint32_t mb = (uint32_t)(SD.usedBytes() / (1024ULL * 1024ULL));
+  uint64_t bytes = 0;
+#if defined(PIN_SDMMC_CLK) && defined(SOC_SDMMC_HOST_SUPPORTED)
+  if (sdUseMmc) bytes = SD_MMC.usedBytes();
+  else
+#endif
+  bytes = SD.usedBytes();
+  uint32_t mb = (uint32_t)(bytes / (1024ULL * 1024ULL));
   unlockFS();
   return mb;
 }
@@ -271,10 +310,10 @@ void storageLogCsv(const StorageRecord &rec) {
     if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
   }
 
-  // Respaldo masivo en MicroSD 32 GB (sin limite de 512 KB!)
-  if (sdOk) {
-    bool nuevo = !SD.exists(SD_LOG_FILE);
-    File f = SD.open(SD_LOG_FILE, FILE_APPEND);
+  // Respaldo masivo en MicroSD (sin limite de 512 KB!)
+  if (sdOk && sdFS) {
+    bool nuevo = !sdFS->exists(SD_LOG_FILE);
+    File f = sdFS->open(SD_LOG_FILE, FILE_APPEND);
     if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
   }
 
@@ -286,8 +325,8 @@ bool storageReadCsvToClient(void *webServerPtr) {
   if (!srv || !lockFS(pdMS_TO_TICKS(1000))) return false;
 
   File f;
-  if (sdOk && SD.exists(SD_LOG_FILE)) {
-    f = SD.open(SD_LOG_FILE, FILE_READ);
+  if (sdOk && sdFS && sdFS->exists(SD_LOG_FILE)) {
+    f = sdFS->open(SD_LOG_FILE, FILE_READ);
   } else if (fsOk) {
     f = LittleFS.open(LOG_FILE, "r");
   }
@@ -377,8 +416,8 @@ uint8_t storageUserCount() { return g_userCount; }
 void storageAppendMessage(const SavedMessage &m) {
   if (!lockFS()) return;
 
-  if (sdOk) {
-    File f = SD.open(SD_MSGS_FILE, FILE_APPEND);
+  if (sdOk && sdFS) {
+    File f = sdFS->open(SD_MSGS_FILE, FILE_APPEND);
     if (f) {
       f.write((const uint8_t *)&m, sizeof(SavedMessage));
       g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
@@ -414,8 +453,8 @@ uint8_t storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount) {
   if (!outArr || maxCount == 0 || !lockFS()) return 0;
 
   File f;
-  if (sdOk && SD.exists(SD_MSGS_FILE)) {
-    f = SD.open(SD_MSGS_FILE, FILE_READ);
+  if (sdOk && sdFS && sdFS->exists(SD_MSGS_FILE)) {
+    f = sdFS->open(SD_MSGS_FILE, FILE_READ);
   } else if (fsOk && LittleFS.exists(MSGS_FILE)) {
     f = LittleFS.open(MSGS_FILE, "r");
   }
