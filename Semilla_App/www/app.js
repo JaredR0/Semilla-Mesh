@@ -1,8 +1,8 @@
 /* =====================================================================
- *  app.js — Semilla Mesh v3.0
- *  Transporte Dual: Bluetooth BLE (Android Nativo + Web Bluetooth/Bluefy)
- *                   + Wi-Fi Local (Safari iPhone 100% sin internet)
- *  Cuentas por Carnet + Mensajes Privados (DM) + Servidor MicroSD 32GB
+ *  app.js — Semilla Mesh v3.1 (Fisico · Sin Simulador)
+ *  Transporte Dual: Bluetooth BLE (Android APK + Web Bluetooth / Bluefy)
+ *                   + Wi-Fi Local (iPhone App Standalone 100% sin internet)
+ *  Cuentas por Carnet + Chat Privado (DM) + Servidor MicroSD
  * ===================================================================== */
 (() => {
   const $ = id => document.getElementById(id);
@@ -13,22 +13,24 @@
   const BLE_TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 
   const POL_RX = 0x01, POL_TX = 0x02, POL_RELAY = 0x04,
-        POL_TEL = 0x08, POL_ALWAYS = 0x10, POL_SIM = 0x20;
+        POL_TEL = 0x08, POL_ALWAYS = 0x10;
 
-  const IS_LOCAL_ESP    = (location.protocol === 'http:' && /^(192\.168\.|10\.|172\.)/.test(location.hostname));
-  const HAS_NATIVE_BLE  = !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SemillaBle);
-  const HAS_WEB_BLE     = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
-  const IS_MOBILE       = /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) || HAS_NATIVE_BLE;
-  const IS_DESKTOP      = !IS_MOBILE;
+  const IS_LOCAL_ESP   = (location.protocol === 'http:' && /^(192\.168\.|10\.|172\.)/.test(location.hostname));
+  const HAS_NATIVE_BLE = !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SemillaBle);
+  const HAS_WEB_BLE    = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+  const IS_IOS         = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const IS_STANDALONE  = !!(window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches);
+  const IS_MOBILE      = /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) || HAS_NATIVE_BLE;
+  const IS_DESKTOP     = !IS_MOBILE;
 
   let baseUrl   = IS_LOCAL_ESP ? location.origin : (localStorage.getItem('semilla_host') || 'http://192.168.4.1');
   let token     = '';
   let userRole  = '';
   let meCarnet  = '';
   let meName    = '';
-  let activeDm  = '';     // '' = Chat General | '<carnet>' = DM privado
+  let chatMode  = 'all';  // 'all' | 'dm'
+  let activeDm  = '';     // '' = General | '<carnet>' = DM privado
   let desktopMonitorMode = false;
-  let simMode   = false;
   let curTab    = 'dash';
   let selNode   = 'local';
   let lastData  = null;
@@ -41,14 +43,14 @@
   let adminLoadedTarget = null;
   let deployLog   = JSON.parse(localStorage.getItem('semilla_deploy_log') || '[]');
 
-  /* --- Estado del Puente Bluetooth BLE ------------------------------- */
+  /* --- Puente Bluetooth BLE ------------------------------------------ */
   let bleConnected  = false;
   let bleDevName    = '';
   let webBleDevice  = null;
   let webBleRxChar  = null;
   let webBleBuf     = '';
   let bleReqCounter = 1;
-  const blePending  = new Map(); // reqId -> {resolve, reject, timer}
+  const blePending  = new Map();
 
   function handleBleLine(line) {
     if (!line || !line.startsWith('RES|')) return;
@@ -115,10 +117,10 @@
     const card = $('bleConnCard');
     if (bleConnected) {
       card.classList.add('ok');
-      $('bleTitle').textContent = `Bluetooth conectado a ${bleDevName}`;
+      $('bleTitle').textContent = `Bluetooth enlazado a ${bleDevName}`;
       $('bleBadge').textContent = 'BLE Activo';
       $('bleBadge').className   = 'pill on';
-      $('bleDesc').textContent  = 'Listo! Tu Wi-Fi / internet sigue funcionando normal. Ingresa tus credenciales abajo.';
+      $('bleDesc').textContent  = 'Listo: tu Wi-Fi e internet siguen activos. Ingresa tus credenciales abajo.';
       $('btnBleConnect').textContent = 'Conectado por Bluetooth';
     } else {
       card.classList.remove('ok');
@@ -133,7 +135,7 @@
     showAuthErr('');
     if (!HAS_NATIVE_BLE && !HAS_WEB_BLE) {
       $('bleSafariHint').classList.remove('hidden');
-      showAuthErr('Este navegador no soporta Web Bluetooth. En iPhone usa la app gratuita Bluefy, o conectate por Wi-Fi a http://192.168.4.1.');
+      showAuthErr('Este navegador no soporta Web Bluetooth. En iPhone usa Bluefy para BLE, o agregala a pantalla de inicio desde http://192.168.4.1.');
       return;
     }
     $('btnBleConnect').disabled = true;
@@ -145,7 +147,7 @@
           bleConnected = true;
           bleDevName   = res.name || 'Semilla-BLE';
         } else {
-          showAuthErr((res && res.message) || 'No se encontro ningun nodo Semilla por Bluetooth.');
+          showAuthErr((res && res.message) || 'No se encontro ningun nodo Semilla cerca por Bluetooth.');
         }
       } else {
         webBleDevice = await navigator.bluetooth.requestDevice({
@@ -182,8 +184,15 @@
     updateBleBanner();
   };
 
-  /* --- Inicializacion de pantalla segun entorno ---------------------- */
-  $('inpHost').value = baseUrl;
+  /* --- Inicializacion segun entorno (iPhone Safari vs Standalone vs APK) */
+  if (IS_IOS && !IS_STANDALONE && !HAS_WEB_BLE && !localStorage.getItem('semilla_hide_ios_tip')) {
+    $('iosInstallCard').classList.remove('hidden');
+  }
+  $('btnHideIosTip').onclick = () => {
+    $('iosInstallCard').classList.add('hidden');
+    localStorage.setItem('semilla_hide_ios_tip', '1');
+  };
+
   if (IS_LOCAL_ESP) {
     $('localBadge').classList.remove('hidden');
     $('bleConnCard').classList.add('hidden');
@@ -198,7 +207,7 @@
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  /* --- Tabs de Login (Carnet / Crear Cuenta / Admin) ----------------- */
+  /* --- Tabs de Login ------------------------------------------------- */
   function setAuthMode(m) {
     showAuthErr('');
     ['Login', 'Reg', 'Admin'].forEach(k => {
@@ -211,9 +220,8 @@
   $('segReg').onclick   = () => setAuthMode('reg');
   $('segAdmin').onclick = () => setAuthMode('admin');
 
-  /* --- Helpers API Unificados (Simulador / BLE / HTTP Wi-Fi) --------- */
+  /* --- Helpers API Unificados (BLE / HTTP Wi-Fi) --------------------- */
   async function apiGet(path) {
-    if (simMode) return path === '/api/install' ? window.SemillaSim.getInstall() : window.SemillaSim.getState();
     if (bleConnected) return bleRpc(path, {});
     const res = await fetch(baseUrl + path, { headers: token ? { 'X-Auth-Token': token } : {} });
     if (res.status === 401) { doLogout('Sesion expirada.'); throw new Error('401'); }
@@ -221,17 +229,6 @@
   }
 
   async function apiPost(path, params) {
-    if (simMode) {
-      if (path === '/api/register')      return window.SemillaSim.register(params.carnet, params.name, params.p);
-      if (path === '/api/login')         return window.SemillaSim.login(params.u, params.p);
-      if (path === '/api/msg')           return window.SemillaSim.sendMsg(params.t, params.to, params.sos === '1');
-      if (path === '/api/ping')          return window.SemillaSim.ping();
-      if (path === '/api/admin/node')    return window.SemillaSim.adminNode(params);
-      if (path === '/api/admin/auth')    return window.SemillaSim.adminAuth(params);
-      if (path === '/api/install/start') return window.SemillaSim.installStart();
-      if (path === '/api/install/stop')  return window.SemillaSim.installStop();
-      return { ok: true };
-    }
     if (bleConnected) return bleRpc(path, params);
     const body = new URLSearchParams(params).toString();
     const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
@@ -275,12 +272,12 @@
     } catch (e) {}
   }
 
-  /* --- Entrada / Salida de la App ------------------------------------ */
+  /* --- Entrada / Salida ---------------------------------------------- */
   async function enterApp(res) {
     userRole = res.role || 'viewer';
     meCarnet = res.carnet || 'viewer';
     meName   = res.name   || meCarnet;
-    desktopMonitorMode = !!res.desktopMonitor && !simMode && !bleConnected;
+    desktopMonitorMode = !!res.desktopMonitor && !bleConnected;
 
     $('authScreen').classList.add('hidden');
     $('appScreen').classList.remove('hidden');
@@ -292,12 +289,12 @@
       $('rolePill').textContent = 'Monitor PC';
       $('rolePill').className = 'pill info';
     } else if (isAdm) {
-      $('rolePill').textContent = 'Modo Admin';
+      $('rolePill').textContent = 'Admin';
       $('rolePill').className = 'pill adm';
     }
 
-    $('linkPill').textContent = simMode ? 'Simulador' : bleConnected ? 'Bluetooth BLE' : 'Wi-Fi Local';
-    $('linkPill').className   = 'pill ' + (bleConnected ? 'ble' : 'info');
+    $('linkPill').textContent = bleConnected ? 'BLE' : (IS_STANDALONE ? 'App Local' : 'Wi-Fi');
+    $('linkPill').className   = 'pill ' + (bleConnected ? 'ble' : 'on');
     $('meLbl').textContent    = `${meName} (${meCarnet})`;
 
     $('tAdmin').classList.toggle('hidden', !isAdm);
@@ -306,7 +303,6 @@
     $('tChat').classList.toggle('hidden', desktopMonitorMode);
 
     $('instProvisionCard').classList.toggle('hidden', !isAdm);
-    $('simDistBox').classList.toggle('hidden', !simMode);
     renderDeployLog();
     setTab('dash');
 
@@ -333,8 +329,8 @@
   function doLogout(msg = '') {
     stopInstallProbe();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    if (!simMode && token) apiPost('/api/logout', {}).catch(() => {});
-    token = ''; userRole = ''; simMode = false; lastData = null; adminLoadedTarget = null; activeDm = '';
+    if (token) apiPost('/api/logout', {}).catch(() => {});
+    token = ''; userRole = ''; lastData = null; adminLoadedTarget = null; activeDm = ''; chatMode = 'all';
     $('appScreen').classList.add('hidden');
     $('bnav').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
@@ -343,9 +339,8 @@
 
   async function runLogin(u, p, optName = '') {
     showAuthErr('');
-    simMode = false;
     if (!bleConnected && !IS_LOCAL_ESP && location.protocol === 'https:') {
-      showAuthErr('Primero conecta por Bluetooth (BLE) arriba, o abre http://192.168.4.1 conectado al Wi-Fi Semilla-X.');
+      showAuthErr('Primero conecta por Bluetooth (BLE) arriba, o conectate al Wi-Fi Semilla-X y abre http://192.168.4.1.');
       return;
     }
     try {
@@ -357,7 +352,7 @@
         showAuthErr((r && r.error) || 'No se pudo iniciar sesion.');
       }
     } catch (e) {
-      showAuthErr('Sin conexion con el nodo. Conecta primero por Bluetooth BLE o Wi-Fi Semilla-X.');
+      showAuthErr('Sin conexion con el nodo. Enlaza por Bluetooth BLE o Wi-Fi Semilla-X.');
     }
   }
 
@@ -375,9 +370,8 @@
 
   $('btnRegister').onclick = async () => {
     showAuthErr('');
-    simMode = false;
     if (!bleConnected && !IS_LOCAL_ESP && location.protocol === 'https:') {
-      showAuthErr('Conecta primero por Bluetooth (BLE) arriba para registrar tu cuenta en el nodo.');
+      showAuthErr('Conecta primero por Bluetooth (BLE) arriba o entra por http://192.168.4.1.');
       return;
     }
     $('btnRegister').disabled = true;
@@ -399,16 +393,9 @@
     $('btnRegister').disabled = false;
   };
 
-  $('btnSimMode').onclick = async () => {
-    showAuthErr('');
-    simMode = true;
-    token = 'SIM_ADMIN';
-    await enterApp({ role: 'admin', carnet: '1045222', name: 'Jared Ruiz (Sim)', desktopMonitor: false });
-  };
-
   $('btnLogout').onclick = () => doLogout('');
 
-  /* --- Navegacion Bottom Bar ----------------------------------------- */
+  /* --- Bottom Navigation --------------------------------------------- */
   function setTab(t) {
     if (curTab === 'install' && t !== 'install') stopInstallProbe();
     curTab = t;
@@ -463,35 +450,62 @@
     return out.join('');
   }
 
-  /* --- Render SD Hub Banner ------------------------------------------ */
+  /* --- Render SD Hub Banner + Meter ---------------------------------- */
   function renderSdBanner(d) {
     const s = d.sdHub || {};
     const bn = $('sdBanner');
     if (s.localSd) {
       bn.classList.remove('off');
-      $('sdTitle').textContent = `Servidor MicroSD Activo en ESTE Nodo (#${d.id})`;
-      $('sdSub').textContent   = `${(s.totalMB / 1024).toFixed(1)} GB total · ${s.users} cuenta(s) · ${s.savedMsgs} mensaje(s) respaldados`;
+      const gb = (s.totalMB / 1024).toFixed(1);
+      const pct = s.totalMB > 0 ? Math.max(4, Math.min(100, Math.round((s.usedMB * 100) / s.totalMB))) : 4;
+      $('sdTitle').textContent = `Servidor MicroSD en este Nodo (#${d.id})`;
+      $('sdSub').textContent   = `${gb} GB FAT32 · ${s.users} cuenta(s) · ${s.savedMsgs} msg(s) respaldados`;
+      $('sdPill').textContent  = 'SD Hub OK';
+      $('sdPill').className    = 'pill on';
+      $('sdBar').style.width   = pct + '%';
     } else if (s.hubId > 0) {
       bn.classList.remove('off');
       $('sdTitle').textContent = `Servidor MicroSD Online en Nodo #${s.hubId}`;
-      $('sdSub').textContent   = `${s.users} cuenta(s) sincronizadas · ${s.savedMsgs} mensaje(s) en respaldo`;
+      $('sdSub').textContent   = `${s.users} cuenta(s) sincronizadas · ${s.savedMsgs} msg(s) en respaldo`;
+      $('sdPill').textContent  = `Hub #${s.hubId}`;
+      $('sdPill').className    = 'pill on';
+      $('sdBar').style.width   = '100%';
     } else {
       bn.classList.add('off');
-      $('sdTitle').textContent = 'Respaldo Local en Flash (Sin MicroSD detectada)';
-      $('sdSub').textContent   = `${s.users} cuenta(s) · Conecta la MicroSD de 32GB en 1 nodo para respaldo masivo`;
+      $('sdTitle').textContent = 'Respaldo Local en Flash (Sin SD Hub)';
+      $('sdSub').textContent   = `${s.users} cuenta(s) · Inserta una MicroSD en 1 ESP32-S3 para respaldo masivo`;
+      $('sdPill').textContent  = 'Flash';
+      $('sdPill').className    = 'pill info';
+      $('sdBar').style.width   = '12%';
     }
   }
 
-  $('btnSyncSd').onclick = async () => {
-    $('btnSyncSd').disabled = true;
-    $('btnSyncSd').textContent = 'Sincronizando...';
+  /* --- Quick Actions (Google Home row) ------------------------------- */
+  $('qaSync').onclick = async () => {
+    const lbl = $('qaSync').querySelector('span:last-child');
+    lbl.textContent = 'Sync...';
     await apiPost('/api/sync', {}).catch(() => {});
-    setTimeout(async () => { await poll(); $('btnSyncSd').disabled = false; $('btnSyncSd').textContent = 'Sincronizar'; }, 1000);
+    setTimeout(async () => { await poll(); lbl.textContent = 'Sync SD'; }, 900);
   };
 
-  /* --- Render Dashboard ---------------------------------------------- */
+  $('qaPing').onclick = async () => {
+    setTab('net');
+    $('btnPing').click();
+  };
+
+  $('qaCsv').onclick = () => {
+    if (bleConnected) {
+      alert('Para descargar el archivo CSV completo conectate por Wi-Fi Local (http://192.168.4.1) o lee la MicroSD.');
+      return;
+    }
+    window.open(baseUrl + '/api/csv?token=' + encodeURIComponent(token), '_blank');
+  };
+
+  $('qaQr').onclick = () => openQr();
+
+  /* --- Render Sensores & Nodos --------------------------------------- */
   function renderSensors(d) {
-    let pills = `<button class="nsel ${selNode === 'local' ? 'act' : ''}" onclick="window._pickNode('local')">Este nodo (${esc(d.name)})</button>`;
+    let pills = `<button class="nsel ${selNode === 'local' ? 'act' : ''}" onclick="window._pickNode('local')">${esc(d.name)} (Local)</button>`;
     d.nodes.forEach(n => {
       pills += `<button class="nsel ${selNode === n.id ? 'act' : ''}" onclick="window._pickNode(${n.id})">${esc(n.name)} (#${n.id})</button>`;
     });
@@ -506,7 +520,7 @@
 
     const f = tel.flags || 0, cards = [];
     if (f & 1) {
-      cards.push(sCard('Temperatura', tel.temp.toFixed(1), '&deg;C', (tel.temp / 50) * 100, '#38bdf8', tel.sim ? 'DEMO' : 'I2C'));
+      cards.push(sCard('Temperatura', tel.temp.toFixed(1), '&deg;C', (tel.temp / 50) * 100, '#38bdf8', 'I2C'));
       if (tel.hum > 0) cards.push(sCard('Humedad', tel.hum.toFixed(1), '%', tel.hum, '#22d3ee'));
       if (tel.pres > 0) cards.push(sCard('Presion', tel.pres.toFixed(1), 'hPa', ((tel.pres - 700) / 400) * 100, '#818cf8'));
     }
@@ -523,7 +537,7 @@
     if (tel.vbat > 0) cards.push(sCard('Bateria', (tel.vbat / 1000).toFixed(2), 'V', ((tel.vbat - 3200) / 1000) * 100, tel.vbat > 3500 ? '#10b981' : '#ef4444'));
 
     if (!cards.length) {
-      $('sensArea').innerHTML = `<div class="empty"><b>${esc(label)}</b> opera en modo solo-red (sin sensores conectados).</div>`;
+      $('sensArea').innerHTML = `<div class="empty"><b>${esc(label)}</b> operando en modo solo-red (sin sensores I2C conectados).</div>`;
       $('sparkBox').classList.add('hidden');
     } else {
       $('sensArea').innerHTML = `<div class="sgrid">${cards.join('')}</div>`;
@@ -533,14 +547,14 @@
         $('sparkTitle').textContent = 'Tendencia Temperatura — ' + label;
         $('sparkRange').textContent = `${mn.toFixed(1)}°C – ${mx.toFixed(1)}°C`;
         const pts = hist.map((v, i) => `${((i / (hist.length - 1)) * 312 + 4).toFixed(1)},${(56 - ((v - mn) / sp) * 46).toFixed(1)}`).join(' ');
-        $('sparkSvg').innerHTML = `<defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.35"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/></linearGradient></defs><polygon points="4,60 ${pts} 316,60" fill="url(#sg)"/><polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>`;
+        $('sparkSvg').innerHTML = `<defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10b981" stop-opacity="0.35"/><stop offset="100%" stop-color="#10b981" stop-opacity="0"/></linearGradient></defs><polygon points="4,60 ${pts} 316,60" fill="url(#sg)"/><polyline points="${pts}" fill="none" stroke="#10b981" stroke-width="2.2" stroke-linecap="round"/>`;
       } else $('sparkBox').classList.add('hidden');
     }
   }
   window._pickNode = id => { selNode = id; if (lastData) renderSensors(lastData); };
 
   function renderNodes(d) {
-    $('nCnt').textContent = `${d.nodes.length} remoto(s) + este nodo`;
+    $('nCnt').textContent = `${d.nodes.length + 1} en malla`;
     if (!d.nodes.length) {
       $('nodesGrid').innerHTML = `<div class="empty">Enciende otro ESP32-S3 y aparecera aqui automaticamente.</div>`;
       return;
@@ -560,9 +574,27 @@
     }).join('');
   }
 
-  /* --- Render Chat Global + Mensajes Privados (DM) ------------------- */
+  /* --- Chat Global + Privados DM (Signal/Telegram Pattern) ----------- */
+  function setChatMode(mode) {
+    chatMode = mode;
+    $('segChatAll').classList.toggle('act', mode === 'all');
+    $('segChatDm').classList.toggle('act', mode === 'dm');
+    if (mode === 'all') {
+      activeDm = '';
+    } else if (!activeDm && lastData && lastData.users) {
+      const firstOther = lastData.users.find(u => u.carnet.toLowerCase() !== meCarnet.toLowerCase());
+      if (firstOther) activeDm = firstOther.carnet;
+    }
+    if (lastData) renderChat(lastData);
+  }
+  $('segChatAll').onclick = () => setChatMode('all');
+  $('segChatDm').onclick  = () => setChatMode('dm');
+
   window._pickDm = carnet => {
     activeDm = carnet || '';
+    chatMode = activeDm ? 'dm' : 'all';
+    $('segChatAll').classList.toggle('act', chatMode === 'all');
+    $('segChatDm').classList.toggle('act', chatMode === 'dm');
     if (lastData) renderChat(lastData);
   };
 
@@ -581,31 +613,31 @@
       blk.classList.add('hidden'); $('chatBar').classList.remove('hidden');
     }
 
-    // Barra de conversaciones: General + usuarios registrados para DM privado
-    const users = d.users || [];
+    const users = (d.users || []).filter(u => u.carnet.toLowerCase() !== meCarnet.toLowerCase());
     let strip = `<div class="dmUser ${activeDm === '' ? 'act' : ''}" onclick="window._pickDm('')">
-      <div class="avatar" style="background:linear-gradient(135deg,#10b981,#38bdf8)">ALL</div>
-      <div><div class="dn">General</div><div class="dc">Toda la malla</div></div>
+      <div class="avatar" style="background:linear-gradient(135deg,#10b981,#0ea5e9)">ALL</div>
+      <div class="dn">General</div>
+      <div class="dc">Malla</div>
     </div>`;
     users.forEach(u => {
-      if (u.carnet.toLowerCase() === meCarnet.toLowerCase()) return;
       const on = (activeDm.toLowerCase() === u.carnet.toLowerCase());
       strip += `<div class="dmUser ${on ? 'act' : ''}" onclick="window._pickDm('${esc(u.carnet)}')">
         <div class="avatar">${esc(initials(u.name))}</div>
-        <div><div class="dn">${esc(u.name)}</div><div class="dc">#${esc(u.carnet)}</div></div>
+        <div class="dn">${esc(u.name)}</div>
+        <div class="dc">#${esc(u.carnet)}</div>
       </div>`;
     });
     $('dmStrip').innerHTML = strip;
 
     if (activeDm) {
       const targetU = users.find(x => x.carnet.toLowerCase() === activeDm.toLowerCase());
-      $('chatRoomTitle').textContent = `Privado con ${targetU ? targetU.name : activeDm}`;
-      $('chatRoomSub').textContent   = `Carnet #${activeDm} · Solo ustedes ven este chat`;
+      $('chatRoomTitle').textContent = `DM · ${targetU ? targetU.name : activeDm}`;
+      $('chatRoomSub').textContent   = `Carnet #${activeDm} · Conversacion privada`;
       $('txt').placeholder = `Mensaje privado para ${targetU ? targetU.name : activeDm}...`;
     } else {
-      $('chatRoomTitle').textContent = 'Chat General (Toda la Malla)';
-      $('chatRoomSub').textContent   = d.sdHub && (d.sdHub.localSd || d.sdHub.hubId > 0) ? 'Respaldado en Servidor MicroSD 32GB' : 'Respaldo local en Flash';
-      $('txt').placeholder = 'Escribe un mensaje para toda la malla...';
+      $('chatRoomTitle').textContent = 'Canal General';
+      $('chatRoomSub').textContent   = d.sdHub && (d.sdHub.localSd || d.sdHub.hubId > 0) ? 'Respaldado en Servidor MicroSD' : 'Respaldo local en Flash';
+      $('txt').placeholder = 'Mensaje para toda la malla...';
     }
 
     const allCh = d.chat || [];
@@ -616,7 +648,7 @@
     });
 
     if (!filtered.length) {
-      $('msgs').innerHTML = `<div class="empty">${activeDm ? 'Inicia una conversacion privada con este usuario.' : 'Sin mensajes generales todavia.'}</div>`;
+      $('msgs').innerHTML = `<div class="empty">${activeDm ? 'Envia el primer mensaje privado a este carnet.' : (chatMode === 'dm' && !users.length ? 'Aun no hay otros carnets registrados en la malla.' : 'Sin mensajes generales todavia.')}</div>`;
     } else {
       const ordered = [...filtered].reverse();
       $('msgs').innerHTML = ordered.map(m => {
@@ -629,10 +661,10 @@
           else if (m.st === 3) stHtml = `<span class="st-ok">&#10003;&#10003; Entregado (${m.acks})</span>`;
           else if (m.st === 4) stHtml = '<span class="st-f">&#10007; Sin vecinos</span>';
         } else {
-          stHtml = `<span>${m.sync ? 'Sincronizado SD' : (m.hops === 0 ? 'Directo' : m.hops + ' salto(s)')}</span>`;
+          stHtml = `<span>${m.sync ? 'Sync SD' : (m.hops === 0 ? 'Directo' : m.hops + ' salto(s)')}</span>`;
         }
         return `<div class="${cls}">
-          <div class="mh"><b>${m.sos ? '🚨 SOS · ' : ''}${esc(m.name)} (${esc(m.fc)})</b><span>hace ${m.age}s</span></div>
+          <div class="mh"><b>${m.sos ? '🚨 SOS · ' : ''}${esc(m.name)} (${esc(m.fc)})</b><span>${m.age}s</span></div>
           <div class="mt">${esc(m.t)}</div>
           <div class="mf"><span>${m.tc ? 'DM Privado' : 'General'}</span>${stHtml}</div>
         </div>`;
@@ -646,7 +678,7 @@
     if (curTab === 'chat') { seenUid = d.latestUid || seenUid; $('bdg').classList.add('hidden'); }
   }
 
-  /* --- Render Topologia & QoS ---------------------------------------- */
+  /* --- Topologia & QoS ----------------------------------------------- */
   function renderTopo(d) {
     const W = 600, H = 260, cx = W / 2, cy = H / 2, pos = {};
     pos[d.id] = { x: cx, y: cy, name: d.name, me: true, st: 'online', sd: d.sdHub && d.sdHub.localSd };
@@ -670,7 +702,7 @@
       const mx = (pos[a].x + pos[b].x) / 2, my = (pos[a].y + pos[b].y) / 2;
       edges += `<line x1="${pos[a].x}" y1="${pos[a].y}" x2="${pos[b].x}" y2="${pos[b].y}" stroke="${col}" stroke-width="${dashed ? 2 : 2.6}" ${dashed ? 'stroke-dasharray="5,4"' : ''} opacity="0.85"/>`;
       if (rssi > -120) {
-        edges += `<rect x="${mx - 23}" y="${my - 9}" width="46" height="16" rx="4" fill="#060a12" opacity="0.88"/>
+        edges += `<rect x="${mx - 23}" y="${my - 9}" width="46" height="16" rx="4" fill="#05080f" opacity="0.9"/>
           <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="${col}" font-size="10" font-weight="700">${rssi}dBm</text>`;
       }
     };
@@ -683,7 +715,7 @@
     let dots = '';
     Object.entries(pos).forEach(([id, p]) => {
       const col = p.me ? '#38bdf8' : p.sd ? '#10b981' : p.st === 'online' ? '#22c55e' : p.st === 'degraded' ? '#f59e0b' : '#ef4444';
-      dots += `<g><circle cx="${p.x}" cy="${p.y}" r="${p.me ? 22 : 17}" fill="#111b2e" stroke="${col}" stroke-width="${p.me ? 3.2 : 2.4}"/>
+      dots += `<g><circle cx="${p.x}" cy="${p.y}" r="${p.me ? 22 : 17}" fill="#0c1527" stroke="${col}" stroke-width="${p.me ? 3.2 : 2.4}"/>
         <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#f1f5f9" font-size="11" font-weight="700">#${id}</text>
         <text x="${p.x}" y="${p.y + (p.me ? 35 : 30)}" text-anchor="middle" fill="#94a3b8" font-size="10">${esc(p.name)}${p.sd ? ' [SD]' : ''}</text></g>`;
     });
@@ -693,15 +725,13 @@
   function renderQos(d) {
     const q = d.qos;
     $('qosGrid').innerHTML = `
-      <div class="qbox q0"><div class="qt">QoS 0 · Critico (SOS / Admin)</div><div class="qv">TX ${q.txCrit} / RX ${q.rxCrit}</div></div>
-      <div class="qbox q1"><div class="qt">QoS 1 · Alto (Chat / DM / ACK)</div><div class="qv">TX ${q.txHigh} / RX ${q.rxHigh}</div></div>
-      <div class="qbox q2"><div class="qt">QoS 2 · Normal (Sensores / Sync)</div><div class="qv">TX ${q.txNorm} / RX ${q.rxNorm}</div></div>`;
+      <div class="qbox q0"><div class="qt">QoS 0 · Critico</div><div class="qv">TX ${q.txCrit} / RX ${q.rxCrit}</div></div>
+      <div class="qbox q1"><div class="qt">QoS 1 · Chat / DM</div><div class="qv">TX ${q.txHigh} / RX ${q.rxHigh}</div></div>
+      <div class="qbox q2"><div class="qt">QoS 2 · Sensores</div><div class="qv">TX ${q.txNorm} / RX ${q.rxNorm}</div></div>`;
     $('qosKpis').innerHTML =
       kpi(q.pdr + '%', 'PDR Fisico', `${q.txOk} OK / ${q.txFail} Fail`) +
       kpi(q.relayed, 'Reenviados', 'Multi-hop') +
       kpi(`${q.ackRx}/${q.ackTx}`, 'ACKs RX/TX', 'Confirmados') +
-      kpi(q.retries, 'Reintentos', 'QoS') +
-      kpi(q.dups, 'Duplicados', 'Filtrados') +
       kpi(d.pending, 'Buffer', `Replayed: ${q.rep}`);
 
     if (d.pings && d.pings.length) {
@@ -711,13 +741,13 @@
     }
   }
 
-  /* --- Site-Survey Instalacion --------------------------------------- */
+  /* --- Site-Survey Instalacion RF ------------------------------------ */
   let lastInstReport = null;
   function renderInstallReport(r) {
     lastInstReport = r;
     const verdicts = [
       { cls: 'v0', col: '#ef4444', title: 'SIN ENLACE / DEMASIADO LEJOS', adv: 'Acercate al ultimo nodo o agrega un repetidor intermedio.' },
-      { cls: 'v1', col: '#f59e0b', title: 'ZONA LIMITE / INESTABLE', adv: 'Retrocede 3 a 10 metros hasta ver verde para evitar desconexiones.' },
+      { cls: 'v1', col: '#f59e0b', title: 'ZONA LIMITE / INESTABLE', adv: 'Retrocede 3 a 10 metros hasta ver verde.' },
       { cls: 'v2', col: '#10b981', title: 'PUNTO OPTIMO PARA INSTALAR', adv: 'Enlace fiel y estable. Puedes fijar este nodo aqui.' },
       { cls: 'v3', col: '#38bdf8', title: 'SENAL EXCELENTE (MUY CERCA)', adv: 'Senal sobrada. Puedes alejarte mas para ganar cobertura.' }
     ];
@@ -768,7 +798,6 @@
     $('btnAudioGuide').classList.toggle('act', audioGuide);
     if (audioGuide) playGuideBeep(2);
   };
-  $('simDistSlider').oninput = e => { $('simDistLbl').textContent = e.target.value + ' m'; window.SemillaSim.setSimDist(e.target.value); };
 
   function renderDeployLog() {
     if (!deployLog.length) { $('instLogArea').innerHTML = '<div class="empty">Sin nodos fijados en esta sesion.</div>'; return; }
@@ -814,7 +843,6 @@
     $('polTx').checked     = (src.policy & POL_TX) !== 0;
     $('polRelay').checked  = (src.policy & POL_RELAY) !== 0;
     $('polTel').checked    = (src.policy & POL_TEL) !== 0;
-    $('polSim').checked    = (src.policy & POL_SIM) !== 0;
     $('polAlways').checked = (src.policy & POL_ALWAYS) !== 0;
     $('admStart').value    = minToTime(src.schedStart ?? 420);
     $('admEnd').value      = minToTime(src.schedEnd ?? 1140);
@@ -832,14 +860,13 @@
     if ($('polRelay').checked) pol |= POL_RELAY;
     if ($('polTel').checked) pol |= POL_TEL;
     if ($('polAlways').checked) pol |= POL_ALWAYS;
-    if ($('polSim').checked) pol |= POL_SIM;
     const params = { targetId: tVal, policy: String(pol), schedStart: String(timeToMin($('admStart').value)), schedEnd: String(timeToMin($('admEnd').value)) };
     if (tVal !== '255') {
       if ($('admNewId').value) params.newId = $('admNewId').value;
       if ($('admName').value.trim()) params.name = $('admName').value.trim().slice(0, 15);
     }
     const r = await apiPost('/api/admin/node', params);
-    showAdmFeedback(r.ok ? 'Configuracion enviada por la malla (QoS Critico).' : (r.error || 'Error'), !r.ok);
+    showAdmFeedback(r.ok ? 'Configuracion aplicada por la malla (QoS Critico).' : (r.error || 'Error'), !r.ok);
     if (r.ok) setTimeout(poll, 700);
   };
   $('btnRebootNode').onclick = async () => {
@@ -849,7 +876,7 @@
   };
   $('btnSyncTime').onclick = async () => {
     const r = await apiPost('/api/time', { epoch: Math.floor(Date.now() / 1000), tz: -new Date().getTimezoneOffset() });
-    showAdmFeedback(r.ok ? 'Hora sincronizada en toda la malla.' : 'Error', !r.ok);
+    showAdmFeedback(r.ok ? 'Reloj sincronizado en toda la malla.' : 'Error', !r.ok);
   };
   $('btnSaveAuth').onclick = async () => {
     const p = { requireLogin: $('secReqLogin').checked ? '1' : '0' };
@@ -896,7 +923,7 @@
     }
   }
 
-  /* --- Acciones Chat / Ping / CSV / QR ------------------------------- */
+  /* --- Acciones Chat / Ping / QR ------------------------------------- */
   $('txt').addEventListener('input', () => { $('cnt').textContent = (149 - $('txt').value.length) + ' restantes'; });
   async function sendChat(sos) {
     const t = $('txt').value.trim();
@@ -919,14 +946,6 @@
     setTimeout(async () => { await poll(); $('btnPing').disabled = false; $('btnPing').textContent = 'Lanzar Ping'; }, 900);
   };
 
-  $('btnCsv').onclick = () => {
-    if (simMode || bleConnected) {
-      alert('La descarga directa del archivo CSV se hace conectado por Wi-Fi Local (http://192.168.4.1) o retirando la MicroSD de 32GB.');
-      return;
-    }
-    window.open(baseUrl + '/api/csv?token=' + encodeURIComponent(token), '_blank');
-  };
-
   function getApkUrl() {
     if (location.hostname.endsWith('.github.io')) {
       const u = location.hostname.replace('.github.io', '');
@@ -938,12 +957,12 @@
   function showApkQr() {
     const u = getApkUrl();
     $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(u);
-    $('qrCaption').textContent = 'QR descarga APK Android v3.0 (con Bluetooth BLE)';
+    $('qrCaption').textContent = 'QR descarga APK Android v3.1 (BLE Nativo)';
   }
   function showWifiQr() {
     const ssid = $('qrSsidInp').value.trim() || 'Semilla-1';
     $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(`WIFI:T:WPA;S:${ssid};P:landivar2026;;`);
-    $('qrCaption').textContent = `QR Wi-Fi directo para Safari iPhone (${ssid})`;
+    $('qrCaption').textContent = `QR Wi-Fi directo para App Standalone iPhone (${ssid})`;
   }
   function openQr() {
     $('qrOnlineBox').classList.toggle('hidden', IS_LOCAL_ESP);
@@ -956,7 +975,6 @@
   }
   $('btnGenApkQr').onclick  = showApkQr;
   $('btnGenWifiQr').onclick = showWifiQr;
-  $('btnQr').onclick = openQr;
   $('btnOpenQrLogin').onclick = openQr;
   $('btnCloseQr').onclick = () => $('qrModal').classList.add('hidden');
 })();

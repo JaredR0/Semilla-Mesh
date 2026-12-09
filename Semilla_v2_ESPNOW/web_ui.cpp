@@ -795,10 +795,14 @@ void webBegin() {
   dnsServer.start(53, "*", WiFi.softAPIP());
 #endif
 
-  server.on("/",                  HTTP_GET,  handleRoot);
-  server.on("/index.html",        HTTP_GET,  handleRoot);
-  server.on("/monitor",           HTTP_GET,  handleRoot);
-  server.on("/icon.svg",          HTTP_GET,  handleIcon);
+  server.on("/",                      HTTP_GET,  handleRoot);
+  server.on("/index.html",            HTTP_GET,  handleRoot);
+  server.on("/monitor",               HTTP_GET,  handleRoot);
+  server.on("/icon.svg",              HTTP_GET,  handleIcon);
+  server.on("/apple-touch-icon.png",  HTTP_GET,  []() {
+    server.sendHeader("Cache-Control", "public, max-age=86400");
+    server.send_P(200, "image/png", reinterpret_cast<const char *>(APP_ICON_PNG), APP_ICON_PNG_LEN);
+  });
   server.on("/api/info",          HTTP_GET,  []() { handleApiRoute("/api/info"); });
   server.on("/api/register",      HTTP_POST, []() { handleApiRoute("/api/register"); });
   server.on("/api/login",         HTTP_POST, []() { handleApiRoute("/api/login"); });

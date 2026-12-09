@@ -1,5 +1,14 @@
-const CACHE = 'semilla-app-v3.0';
-const ASSETS = ['./', './index.html', './styles.css', './simulator.js', './app.js', './manifest.webmanifest', './icon.svg'];
+const CACHE = 'semilla-app-v3.1';
+const ASSETS = [
+  './',
+  './index.html',
+  './styles.css',
+  './app.js',
+  './manifest.webmanifest',
+  './icon.svg',
+  './icon-192.png',
+  './apple-touch-icon.png'
+];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

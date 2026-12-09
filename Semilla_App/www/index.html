@@ -3,113 +3,123 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-  <meta name="theme-color" content="#060a12">
+  <meta name="theme-color" content="#05080f">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Semilla Mesh">
-  <title>Semilla Mesh v3.0</title>
+  <meta name="apple-mobile-web-app-title" content="Semilla">
+  <title>Semilla Mesh</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <!-- PANTALLA DE CONEXION (BLE / WI-FI) Y ACCESO -->
   <div id="authScreen" class="authWrap">
     <div class="authHead">
-      <div class="authLogo">S</div>
-      <h1>Semilla Mesh v3.0</h1>
-      <p>Red Ciberfisica &middot; Bluetooth BLE &middot; Servidor SD 32GB</p>
+      <div class="authLogo">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.6"/><circle cx="5.5" cy="17.5" r="2.4"/><circle cx="18.5" cy="17.5" r="2.4"/><line x1="12" y1="7.6" x2="6.8" y2="15.3"/><line x1="12" y1="7.6" x2="17.2" y2="15.3"/><line x1="7.9" y1="17.5" x2="16.1" y2="17.5"/></svg>
+      </div>
+      <h1>Semilla Mesh</h1>
+      <p>Red Ciberfisica ESP-NOW &middot; BLE &middot; Servidor MicroSD</p>
     </div>
 
-    <!-- Tarjeta de conexion sin cambiar Wi-Fi (Bluetooth BLE) -->
+    <!-- Guia automatica solo en iPhone Safari (desaparece al abrir como App) -->
+    <div id="iosInstallCard" class="iosInstallCard hidden">
+      <div class="iosInstallTop">
+        <b>Instalar como App en tu iPhone (sin Safari)</b>
+        <button id="btnHideIosTip" class="btn sm">Ocultar</button>
+      </div>
+      <div class="iosSteps">
+        <div class="iosStep"><strong>1 &middot; Compartir</strong>Toca el icono <b>&#x2B06;</b> abajo en Safari</div>
+        <div class="iosStep"><strong>2 &middot; Agregar</strong>Pulsa <b>Agregar a inicio</b></div>
+        <div class="iosStep"><strong>3 &middot; Listo</strong>Abre el icono <b>Semilla</b> sin Safari</div>
+      </div>
+    </div>
+
+    <!-- Tarjeta de conexion directa por Bluetooth BLE -->
     <div id="bleConnCard" class="connCard">
       <div class="connHead">
         <b id="bleTitle">Conexion directa por Bluetooth (BLE)</b>
         <span id="bleBadge" class="pill ble">Sin cambiar Wi-Fi</span>
       </div>
-      <p id="bleDesc" style="font-size:11px;color:var(--dim);margin-bottom:9px">
-        Conecta directo a cualquier nodo Semilla por Bluetooth manteniendo tu internet activo.
+      <p id="bleDesc" style="font-size:11.5px;color:var(--dim);margin-bottom:10px">
+        Enlaza directo a cualquier nodo Semilla manteniendo tu Wi-Fi e internet activos.
       </p>
       <button id="btnBleConnect" class="btn ble full">Conectar por Bluetooth (BLE)</button>
-      <div id="bleSafariHint" class="hidden" style="font-size:11px;color:#bae6fd;margin-top:8px;line-height:1.4">
-        <b>En iPhone:</b> para Bluetooth BLE abre esta URL en el navegador gratuito <b>Bluefy</b> (App Store), o conectate al Wi-Fi <code>Semilla-X</code> y entra a <code>http://192.168.4.1</code> en Safari (100% sin internet).
+      <div id="bleSafariHint" class="hidden" style="font-size:11px;color:#bae6fd;margin-top:9px;line-height:1.45">
+        <b>En iPhone:</b> Safari no habilita Bluetooth Web. Para usar BLE abre esta URL en <b>Bluefy</b> (gratis en App Store), o conectate al Wi-Fi <code>Semilla-X</code>, abre <code>http://192.168.4.1</code> y pulsa <b>Compartir &rarr; Agregar a inicio</b> para usarla como App sin Safari y 100% sin internet.
       </div>
     </div>
 
     <div id="localBadge" class="alert ok hidden">
-      <b>Conectado por Wi-Fi Local al ESP32 (100% sin internet).</b>
+      <b>Enlace Wi-Fi Local activo con el ESP32-S3 (100% sin internet).</b>
     </div>
 
     <div id="desktopBadge" class="alert info hidden">
-      <b>Monitor de Computadora (Fase I):</b> Puedes entrar con tu <b>Carnet</b> o como <code>usuario</code> para ver el Dashboard. El Modo Administrador esta reservado al telefono.
+      <b>Monitor PC (Fase I):</b> Ingresa con tu <b>Carnet</b> o como <code>usuario</code> para monitorear el Dashboard. El Modo Admin es exclusivo desde telefono.
     </div>
 
     <div id="authErr" class="alert err hidden"></div>
 
-    <!-- Selector de modo de acceso: Carnet / Crear Cuenta / Admin -->
+    <!-- Selector iOS: Carnet / Crear Cuenta / Admin -->
     <div class="segTabs">
       <div class="seg act" id="segLogin">Carnet</div>
       <div class="seg" id="segReg">Crear Cuenta</div>
       <div class="seg" id="segAdmin">Admin</div>
     </div>
 
-    <!-- Form 1: Login Estudiante (Carnet + Nombre opcional + Clave) -->
-    <div id="frmLogin">
-      <div class="field">
-        <label>Numero de Carnet (o usuario)</label>
-        <input id="inpCarnet" class="inp" placeholder="Ej: 1045222" autocomplete="username">
+    <div class="authCard">
+      <!-- Form 1: Login Estudiante -->
+      <div id="frmLogin">
+        <div class="field">
+          <label>Numero de Carnet (o usuario)</label>
+          <input id="inpCarnet" class="inp" placeholder="Ej: 1045222" autocomplete="username">
+        </div>
+        <div class="field">
+          <label>Nombre para mostrar (opcional)</label>
+          <input id="inpLoginName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
+        </div>
+        <div class="field">
+          <label>Contrasena</label>
+          <input id="inpPass" class="inp" type="password" placeholder="Tu contrasena" autocomplete="current-password">
+        </div>
+        <button id="btnLogin" class="btn pri full">Entrar a la Red</button>
       </div>
-      <div class="field">
-        <label>Nombre (opcional para mostrar)</label>
-        <input id="inpLoginName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
+
+      <!-- Form 2: Crear Cuenta (guardada en Servidor MicroSD) -->
+      <div id="frmReg" class="hidden">
+        <div class="field">
+          <label>Numero de Carnet</label>
+          <input id="regCarnet" class="inp" maxlength="13" placeholder="Ej: 1045222">
+        </div>
+        <div class="field">
+          <label>Nombre / Alias</label>
+          <input id="regName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
+        </div>
+        <div class="field">
+          <label>Crea una Contrasena (min 4 caracteres)</label>
+          <input id="regPass" class="inp" type="password" placeholder="Para tus chats privados DM">
+        </div>
+        <button id="btnRegister" class="btn pri full">Crear Cuenta en la Malla</button>
       </div>
-      <div class="field">
-        <label>Contrasena</label>
-        <input id="inpPass" class="inp" type="password" placeholder="Tu contrasena" autocomplete="current-password">
+
+      <!-- Form 3: Modo Administrador -->
+      <div id="frmAdmin" class="hidden">
+        <div class="field">
+          <label>Usuario Administrador</label>
+          <input id="admUser" class="inp" value="Admin" readonly>
+        </div>
+        <div class="field">
+          <label>Contrasena Administrador</label>
+          <input id="admPass" class="inp" type="password" placeholder="Contrasena de Admin">
+        </div>
+        <button id="btnAdminLogin" class="btn adm full">Entrar a Modo Administrador</button>
       </div>
-      <button id="btnLogin" class="btn pri full">Entrar a la Red</button>
     </div>
 
-    <!-- Form 2: Crear Cuenta (guardada en Servidor MicroSD 32GB) -->
-    <div id="frmReg" class="hidden">
-      <div class="field">
-        <label>Numero de Carnet</label>
-        <input id="regCarnet" class="inp" maxlength="13" placeholder="Ej: 1045222">
-      </div>
-      <div class="field">
-        <label>Nombre Completo / Alias</label>
-        <input id="regName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
-      </div>
-      <div class="field">
-        <label>Crea una Contrasena (min 4 chars)</label>
-        <input id="regPass" class="inp" type="password" placeholder="Contrasena para tus chats privados">
-      </div>
-      <button id="btnRegister" class="btn pri full">Registrar Cuenta en la Red</button>
-    </div>
-
-    <!-- Form 3: Modo Administrador (Admin / Landivar2026) -->
-    <div id="frmAdmin" class="hidden">
-      <div class="field">
-        <label>Usuario Administrador</label>
-        <input id="admUser" class="inp" value="Admin" readonly>
-      </div>
-      <div class="field">
-        <label>Contrasena Administrador</label>
-        <input id="admPass" class="inp" type="password" placeholder="Contrasena de Admin">
-      </div>
-      <button id="btnAdminLogin" class="btn adm full">Ingresar a Modo Administrador</button>
-    </div>
-
-    <div class="field hidden" id="hostField" style="margin-top:10px">
-      <label>IP Wi-Fi Local (si no usas Bluetooth)</label>
-      <input id="inpHost" class="inp" value="http://192.168.4.1">
-    </div>
-
-    <div class="divider">herramientas y demo</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <button id="btnSimMode" class="btn adm">Modo Simulador</button>
-      <button id="btnOpenQrLogin" class="btn">QR / Guia iPhone</button>
+    <div style="margin-top:12px">
+      <button id="btnOpenQrLogin" class="btn full">Codigos QR &middot; APK Android &middot; Guia iPhone</button>
     </div>
   </div>
 
@@ -117,7 +127,9 @@
   <div id="appScreen" class="wrap hidden">
     <div class="top">
       <div class="brand">
-        <div class="logo">S</div>
+        <div class="logo">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.6"/><circle cx="5.5" cy="17.5" r="2.4"/><circle cx="18.5" cy="17.5" r="2.4"/><line x1="12" y1="7.6" x2="6.8" y2="15.3"/><line x1="12" y1="7.6" x2="17.2" y2="15.3"/><line x1="7.9" y1="17.5" x2="16.1" y2="17.5"/></svg>
+        </div>
         <div>
           <div class="title">
             <span id="nm">Semilla</span>
@@ -132,30 +144,57 @@
         </div>
       </div>
       <div class="actions">
-        <button class="btn" id="btnQr">QR</button>
-        <button class="btn" id="btnCsv">CSV</button>
-        <button class="btn" id="btnLogout">Salir</button>
+        <button class="btn sm" id="btnLogout">Salir</button>
       </div>
     </div>
 
-    <!-- TAB 1: DASHBOARD -->
+    <!-- TAB 1: DASHBOARD (Enode + Google Home) -->
     <div id="vDash">
+      <!-- Acciones rapidas (Google Home pattern) -->
+      <div class="qaGrid">
+        <button class="qaBtn" id="qaSync">
+          <span class="qaIco em"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
+          <span>Sync SD</span>
+        </button>
+        <button class="qaBtn" id="qaPing">
+          <span class="qaIco"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+          <span>Ping Red</span>
+        </button>
+        <button class="qaBtn" id="qaCsv">
+          <span class="qaIco pur"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+          <span>CSV</span>
+        </button>
+        <button class="qaBtn" id="qaQr">
+          <span class="qaIco adm"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg></span>
+          <span>QR / App</span>
+        </button>
+      </div>
+
+      <!-- Banner Servidor MicroSD con barra de capacidad -->
       <div id="sdBanner" class="sdBanner off">
-        <div>
-          <b id="sdTitle" style="font-size:13px">Servidor de Respaldo MicroSD 32GB</b>
-          <div id="sdSub" style="font-size:11px;color:var(--dim)">Buscando nodo servidor en la malla...</div>
+        <div class="sdTop">
+          <div>
+            <b id="sdTitle" style="font-size:13.5px;color:#fff">Servidor de Respaldo MicroSD</b>
+            <div id="sdSub" style="font-size:11.5px;color:var(--dim);margin-top:2px">Buscando nodo servidor en la malla...</div>
+          </div>
+          <span id="sdPill" class="pill info">Buscando</span>
         </div>
-        <button id="btnSyncSd" class="btn">Sincronizar</button>
+        <div class="sdMeter"><i id="sdBar" style="width:0%"></i></div>
       </div>
 
       <div class="card">
-        <div class="ch"><h2>Resumen de la Malla</h2><span class="meta" id="upLbl"></span></div>
+        <div class="ch"><h2>Estado de la Malla</h2><span class="meta" id="upLbl"></span></div>
         <div class="kpis" id="kpis"></div>
       </div>
 
       <div class="card">
+        <div class="ch"><h2>Nodos Activos</h2><span class="meta" id="nCnt"></span></div>
+        <div class="ngrid" id="nodesGrid"></div>
+      </div>
+
+      <div class="card">
         <div class="ch">
-          <h2>Monitor de Sensores</h2>
+          <h2>Telemetria y Sensores</h2>
           <div class="selrow" id="nodePills"></div>
         </div>
         <div id="sensArea"></div>
@@ -164,35 +203,23 @@
           <svg id="sparkSvg" viewBox="0 0 320 64" style="width:100%;height:64px"></svg>
         </div>
       </div>
-
-      <div class="card">
-        <div class="ch"><h2>Nodos Activos en la Red</h2><span class="meta" id="nCnt"></span></div>
-        <div class="ngrid" id="nodesGrid"></div>
-      </div>
     </div>
 
     <!-- TAB 2: MODO INSTALACION (SITE-SURVEY RF) -->
     <div id="vInstall" class="hidden">
       <div class="card">
         <div class="ch">
-          <h2>Asistente de Instalacion RF en Vivo</h2>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button class="btn pri" id="btnInstToggle">Iniciar Medicion</button>
-            <button class="btn" id="btnAudioGuide">Audio: OFF</button>
+          <h2>Instalacion RF en Vivo</h2>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm pri" id="btnInstToggle">Iniciar Medicion</button>
+            <button class="btn sm" id="btnAudioGuide">Audio: OFF</button>
           </div>
         </div>
 
         <div class="instSteps">
-          <div class="istep"><b>1 · Nodo Base</b>Deja el Nodo 1 encendido en el primer punto.</div>
-          <div class="istep"><b>2 · Camina</b>Conecta por BLE al nuevo nodo y mide en vivo.</div>
-          <div class="istep"><b>3 · Zona Verde</b>Fijalo en OPTIMO (-62 a -76 dBm, PDR &ge;85%).</div>
-        </div>
-
-        <div id="simDistBox" class="alert hidden">
-          <div style="display:flex;justify-content:space-between;margin-bottom:5px">
-            <b>Simular distancia / paredes:</b><span id="simDistLbl">32 m</span>
-          </div>
-          <input id="simDistSlider" type="range" min="3" max="115" value="32" style="width:100%">
+          <div class="istep"><b>1 &middot; Base</b>Enciende el Nodo 1 en el punto inicial.</div>
+          <div class="istep"><b>2 &middot; Camina</b>Lleva este nodo y mide en vivo cada 0.6 s.</div>
+          <div class="istep"><b>3 &middot; Zona Verde</b>Fijalo en OPTIMO (-62 a -76 dBm, PDR &ge;85%).</div>
         </div>
 
         <div id="instBanner" class="instBanner">
@@ -206,7 +233,7 @@
 
         <div class="rfChartBox">
           <div class="meta" style="justify-content:space-between;margin-bottom:5px">
-            <span><b>Senal RF en tiempo real (0.6 s)</b></span>
+            <span><b>Senal RF en tiempo real</b></span>
             <span>-62 / -76 / -85 dBm</span>
           </div>
           <svg id="rfSvg" viewBox="0 0 360 110"></svg>
@@ -220,11 +247,11 @@
           <div class="field"><label>Numero de Nodo</label><input id="instNewId" class="inp" type="number" min="1" max="250"></div>
           <div class="field"><label>Nombre / Ubicacion</label><input id="instNewName" class="inp" maxlength="15"></div>
         </div>
-        <button id="btnInstFixNode" class="btn pri">Fijar y Registrar Nodo</button>
+        <button id="btnInstFixNode" class="btn pri full">Fijar y Registrar Nodo</button>
       </div>
 
       <div class="card">
-        <div class="ch"><h2>Bitacora de Instalacion</h2><button class="btn" id="btnClearLog">Limpiar</button></div>
+        <div class="ch"><h2>Bitacora de Despliegue</h2><button class="btn sm" id="btnClearLog">Limpiar</button></div>
         <div id="instLogArea"></div>
       </div>
     </div>
@@ -232,7 +259,7 @@
     <!-- TAB 3: RED & QoS -->
     <div id="vNet" class="hidden">
       <div class="card">
-        <div class="ch"><h2>Topologia Multi-Salto</h2><span class="meta">Verde &gt;-65 &middot; Amarillo -65..-80 &middot; Punteado = Salto</span></div>
+        <div class="ch"><h2>Topologia Multi-Salto</h2><span class="meta">Verde &gt;-65 &middot; Amarillo -65..-80</span></div>
         <div class="topoWrap"><svg id="topoSvg" viewBox="0 0 600 260"></svg></div>
       </div>
       <div class="card">
@@ -241,29 +268,36 @@
         <div class="kpis" id="qosKpis"></div>
       </div>
       <div class="card">
-        <div class="ch"><h2>Ping Multi-Salto</h2><button class="btn pri" id="btnPing">Lanzar Ping</button></div>
+        <div class="ch"><h2>Ping Multi-Salto</h2><button class="btn sm pri" id="btnPing">Lanzar Ping</button></div>
         <div id="pingArea"><div class="empty">Pulsa <b>Lanzar Ping</b> para medir RTT, saltos y RSSI.</div></div>
       </div>
     </div>
 
-    <!-- TAB 4: CHAT GLOBAL + MENSAJES PRIVADOS (DM) -->
+    <!-- TAB 4: CHAT GLOBAL + MENSAJES PRIVADOS (Signal / Telegram) -->
     <div id="vChat" class="hidden">
       <div class="card">
-        <div class="ch">
-          <h2 id="chatRoomTitle">Chat General (Toda la Malla)</h2>
+        <div class="ch" style="margin-bottom:8px">
+          <h2 id="chatRoomTitle">Chat General</h2>
           <span class="meta" id="chatRoomSub">Respaldado en Servidor MicroSD</span>
         </div>
 
-        <!-- Selector de conversaciones: General + Usuarios para DM privado -->
+        <div class="chatSeg">
+          <div class="seg act" id="segChatAll">Canal General</div>
+          <div class="seg" id="segChatDm">Privados (DM)</div>
+        </div>
+
+        <!-- Tira circular de contactos para DM -->
         <div id="dmStrip" class="dmStrip"></div>
 
         <div id="chatBlocked" class="alert hidden"></div>
         <div id="msgs"></div>
 
         <div class="chatbar" id="chatBar">
+          <button class="sosPill" id="btnSos" title="Enviar alerta SOS">SOS</button>
           <input id="txt" class="inp" maxlength="149" placeholder="Escribe un mensaje..." autocomplete="off">
-          <button class="btn pri" id="btnSend">Enviar</button>
-          <button class="btn sos" id="btnSos">SOS</button>
+          <button class="sendCir" id="btnSend" aria-label="Enviar">
+            <svg viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+          </button>
         </div>
         <div class="meta" style="justify-content:space-between;margin-top:6px">
           <span>&#10003; En malla &middot; &#10003;&#10003; Entregado (ACK)</span>
@@ -279,7 +313,7 @@
       <div class="card">
         <div class="ch">
           <h2>Gestion Remota de Nodos</h2>
-          <button class="btn" id="btnSyncTime">Sincronizar Reloj</button>
+          <button class="btn sm" id="btnSyncTime">Sincronizar Reloj</button>
         </div>
         <div class="formGrid">
           <div class="field"><label>Nodo Objetivo</label><select id="admTarget"></select></div>
@@ -291,7 +325,6 @@
           <div class="trow"><div><strong>Enviar Mensajes</strong><span>Apagar = Solo lectura</span></div><label class="sw"><input type="checkbox" id="polTx" checked><i></i></label></div>
           <div class="trow"><div><strong>Repetidor Multi-Salto</strong><span>Retransmitir trafico</span></div><label class="sw"><input type="checkbox" id="polRelay" checked><i></i></label></div>
           <div class="trow"><div><strong>Telemetria</strong><span>Difundir sensores</span></div><label class="sw"><input type="checkbox" id="polTel" checked><i></i></label></div>
-          <div class="trow"><div><strong>Modo Demo Sensores</strong><span>Datos simulados</span></div><label class="sw"><input type="checkbox" id="polSim"><i></i></label></div>
           <div class="trow"><div><strong>Siempre Encendido</strong><span>Apagar = Por horario</span></div><label class="sw"><input type="checkbox" id="polAlways" checked><i></i></label></div>
         </div>
         <div id="schedBox" class="formGrid hidden">
@@ -299,8 +332,8 @@
           <div class="field"><label>Hora Pausa</label><input id="admEnd" class="inp" type="time" value="19:00"></div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
-          <button class="btn adm" id="btnApplyNode">Aplicar por Malla (QoS Critico)</button>
-          <button class="btn sos" id="btnRebootNode">Reiniciar Nodo</button>
+          <button class="btn adm" id="btnApplyNode" style="flex:1">Aplicar por Malla (QoS)</button>
+          <button class="btn sos" id="btnRebootNode">Reiniciar</button>
         </div>
       </div>
 
@@ -314,16 +347,16 @@
           <div><strong>Exigir Login Obligatorio</strong><span>Protege dashboard y mensajes</span></div>
           <label class="sw"><input type="checkbox" id="secReqLogin" checked><i></i></label>
         </div>
-        <button class="btn pri" id="btnSaveAuth">Guardar Seguridad</button>
+        <button class="btn pri full" id="btnSaveAuth">Guardar Seguridad</button>
       </div>
     </div>
   </div>
 
-  <!-- BARRA DE NAVEGACION INFERIOR ESTILO APP NATIVA -->
+  <!-- BARRA DE NAVEGACION INFERIOR NATIVA -->
   <nav id="bnav" class="bnav hidden">
     <div class="bitem act" id="tDash">
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-      <span>Dashboard</span>
+      <span>Inicio</span>
     </div>
     <div class="bitem" id="tInstall">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>
@@ -331,7 +364,7 @@
     </div>
     <div class="bitem" id="tNet">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><line x1="12" y1="7.5" x2="6.5" y2="16.8"/><line x1="12" y1="7.5" x2="17.5" y2="16.8"/><line x1="7.5" y1="19" x2="16.5" y2="19"/></svg>
-      <span>Red QoS</span>
+      <span>Malla</span>
     </div>
     <div class="bitem" id="tChat">
       <svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5 8.4 8.4 0 0 1-4-.98L3 21l1.5-5.2A8.5 8.5 0 1 1 21 12z"/></svg>
@@ -344,27 +377,29 @@
     </div>
   </nav>
 
-  <!-- MODAL QR & GUIA BLE / IPHONE -->
+  <!-- MODAL QR & GUIA APP IPHONE / ANDROID -->
   <div id="qrModal" class="modalBg hidden">
     <div class="modal">
-      <h2 style="font-size:17px;margin-bottom:8px">Conectar sin cambiar Wi-Fi (BLE &amp; QR)</h2>
-      <div class="alert info" style="text-align:left;font-size:11px;margin-bottom:10px">
-        <b>Bluetooth BLE (sin perder tu internet):</b><br>
-        &bull; <b>Android:</b> instala el APK v3.0 y pulsa <i>Conectar por Bluetooth</i>.<br>
-        &bull; <b>iPhone:</b> abre la Web App en el navegador gratuito <b>Bluefy</b> (App Store) para BLE, o entra a <code>http://192.168.4.1</code> en Safari (Wi-Fi <code>Semilla-X</code>, 100% sin internet).
+      <h2 style="font-size:16.5px;margin-bottom:8px;color:#fff">Instalar App Semilla (iPhone &amp; Android)</h2>
+      <div class="alert info" style="text-align:left;font-size:11.5px;margin-bottom:10px;line-height:1.45">
+        <b>iPhone sin barras de Safari (100% sin internet):</b><br>
+        Conectate al Wi-Fi <code>Semilla-X</code> (clave <code>landivar2026</code>), abre <code>http://192.168.4.1</code> en Safari y toca <b>Compartir (&#x2B06;) &rarr; Agregar a pantalla de inicio</b>. Queda como App independiente en pantalla completa.<br><br>
+        <b>Bluetooth BLE (sin soltar Wi-Fi):</b><br>
+        &bull; <b>Android:</b> instala el APK nativo abajo.<br>
+        &bull; <b>iPhone:</b> abre la Web App dentro de <b>Bluefy</b> (gratis en App Store).
       </div>
       <div id="qrOnlineBox">
         <div class="field" style="text-align:left;margin-bottom:8px">
           <div style="display:flex;gap:6px">
             <input id="qrSsidInp" class="inp" value="Semilla-1" placeholder="Semilla-1">
-            <button id="btnGenApkQr" class="btn pri">QR APK</button>
-            <button id="btnGenWifiQr" class="btn">QR Wi-Fi</button>
+            <button id="btnGenApkQr" class="btn sm pri">QR APK</button>
+            <button id="btnGenWifiQr" class="btn sm">QR Wi-Fi</button>
           </div>
         </div>
         <p id="qrCaption" style="font-size:11px;color:var(--dim)"></p>
         <img id="qrImg" class="qrImg" alt="Codigo QR">
         <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
-          <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android v3.0 (BLE)</a>
+          <a id="apkLink" class="btn pri full" target="_blank" rel="noopener">Descargar APK Android (BLE)</a>
           <a id="webLink" class="btn full" target="_blank" rel="noopener">Abrir Web App / GitHub Pages</a>
         </div>
       </div>
@@ -372,7 +407,6 @@
     </div>
   </div>
 
-  <script src="./simulator.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

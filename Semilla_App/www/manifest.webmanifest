@@ -1,17 +1,29 @@
 {
-  "name": "Semilla Mesh — Monitor & Admin",
-  "short_name": "Semilla Mesh",
-  "description": "Dashboard, Topologia QoS, Chat de Emergencia y Administracion Remota para Red de Micro-Nodos Semilla",
+  "name": "Semilla Mesh",
+  "short_name": "Semilla",
+  "description": "Red Ciberfisica ESP-NOW · Bluetooth BLE · Servidor MicroSD · Chat Privado DM",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#080d16",
-  "theme_color": "#0ea5e9",
+  "orientation": "portrait",
+  "background_color": "#05080f",
+  "theme_color": "#05080f",
   "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
     {
       "src": "./icon.svg",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/svg+xml"
     }
   ]
 }
