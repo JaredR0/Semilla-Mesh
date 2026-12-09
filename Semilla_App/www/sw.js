@@ -1,4 +1,4 @@
-const CACHE = 'semilla-app-v2.3';
+const CACHE = 'semilla-app-v3.0';
 const ASSETS = ['./', './index.html', './styles.css', './simulator.js', './app.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {
@@ -12,7 +12,6 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  // Nunca cachear llamadas a la API del ESP32
   if (url.pathname.startsWith('/api') || url.hostname.startsWith('192.168.') || url.hostname.startsWith('10.')) {
     return;
   }

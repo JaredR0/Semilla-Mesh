@@ -31,6 +31,9 @@ typedef struct {
   uint16_t         schedEndMin;
   bool             scheduleActive;
   bool             hasRtc;
+  bool             hasSdHub;
+  uint8_t          userCount;
+  uint16_t         savedMsgCount;
   bool             hasTelemetry;
   uint16_t         lastSeq;
   TelemetryPayload tel;
@@ -73,7 +76,11 @@ bool     meshBegin();
 void     meshTick();
 
 bool     meshPublishTelemetry(const TelemetryPayload &tel);
-bool     meshSendChat(const char *text, bool isSos, uint8_t dstId = MESH_DST_BROADCAST);
+bool     meshSendChat(const char *fromCarnet, const char *toCarnet,
+                      const char *senderName, const char *text, bool isSos);
+bool     meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash);
+bool     meshRequestHubSync();
+uint8_t  meshSdHubNodeId();     // 0 = ninguno detectado, o ID del nodo con MicroSD
 uint16_t meshTriggerPing();
 
 // Modo Instalacion / Site-Survey RF en vivo (sonda rapida cada 600 ms)

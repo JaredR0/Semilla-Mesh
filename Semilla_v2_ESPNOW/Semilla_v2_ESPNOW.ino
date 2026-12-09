@@ -1,19 +1,12 @@
 /* =====================================================================
- *  Semilla_v2_ESPNOW.ino — Firmware v2.1 (API Pura + Admin Remoto + I2C PnP)
- *  Red Ciberfisica Descentralizada de Micro-Nodos — Semilla
+ *  Semilla_v2_ESPNOW.ino — Firmware v3.0
+ *  ESP-NOW QoS Mesh + Bluetooth BLE + Servidor MicroSD 32GB + Cuentas/DM
  *  Universidad Rafael Landivar — Evolucion Post-CONESCAPAN 2026
  * ---------------------------------------------------------------------
- *  ARQUITECTURA:
- *    - Radio: ESP-NOW nativo (0 cables SPI, RSSI real dBm), capa modular
- *      transport.h lista para migrar a LoRa SX1262 en la siguiente fase.
- *    - Malla Peer-to-Peer QoS (sin maestro unico): todos ven a todos.
- *    - Modo Administrador Remoto sobre la malla (QOS_CRITICAL + ACK):
- *      desde la App en un solo nodo puedes asignar IDs, nombres, permisos
- *      (RX/TX/Solo lectura/Repetidor/Telemetria) y horarios a TODA la red.
- *    - Sin HTML embebido: el ESP32 sirve una API REST JSON rapida con
- *      autenticacion (Admin / Usuario) para la App externa (Semilla_App).
- *    - Plug-and-Play I2C implementado en i2c_plugplay.cpp y desactivado
- *      por defecto (ENABLE_I2C_PLUGPLAY = 0) para pruebas puras de red.
+ *  ORDEN CRITICO DE COEXISTENCIA EN ESP32-S3:
+ *    1. Wi-Fi SoftAP (canal fijo MESH_WIFI_CHANNEL)
+ *    2. ESP-NOW (mismo canal, WIFI_PS_MIN_MODEM)
+ *    3. Bluetooth BLE GATT Server ("Semilla-<ID>", sin cambiar Wi-Fi!)
  * ===================================================================== */
 
 #include "config.h"
@@ -25,6 +18,7 @@
 #include "chat.h"
 #include "mesh_net.h"
 #include "web_ui.h"
+#include "ble_bridge.h"
 
 static QueueHandle_t qTelemetry = nullptr;
 
@@ -33,7 +27,7 @@ static QueueHandle_t qTelemetry = nullptr;
  * ===================================================================== */
 void TaskSensors(void *pv) {
   (void)pv;
-  uint32_t lastSample = 0;
+  uint32_t lastSample  = 0;
   uint32_t lastI2cScan = 0;
 
   vTaskDelay(pdMS_TO_TICKS(1500));
@@ -63,7 +57,7 @@ void TaskSensors(void *pv) {
 }
 
 /* =====================================================================
- *  CORE 0 — TAREA DE RED (Malla Descentralizada + QoS + Admin Remoto)
+ *  CORE 0 — TAREA DE RED (Malla Descentralizada + QoS + Sync SD)
  * ===================================================================== */
 void TaskNetwork(void *pv) {
   (void)pv;
@@ -84,17 +78,13 @@ void TaskNetwork(void *pv) {
       uint32_t tot = st.txOk + st.txFail;
       float pdr = tot ? (100.0f * st.txOk / tot) : 100.0f;
 
-      Serial.printf("[STAT] N#%u | Vecinos=%u Total=%u | RSSI=%ddBm | "
-                    "PDR=%.1f%% | QoS(C:%lu H:%lu N:%lu) | Relay=%lu | "
-                    "ACK(%lu/%lu) | Heap=%u\n",
+      Serial.printf("[STAT] N#%u | Vec=%u Tot=%u | RSSI=%ddBm | PDR=%.1f%% | "
+                    "BLE=%s | SD=%s | Usr=%u Msg=%u | Heap=%u\n",
                     meshMyId(), st.directNeighbors, st.totalNodes,
                     (int)st.avgRssi, pdr,
-                    (unsigned long)st.txByQos[QOS_CRITICAL],
-                    (unsigned long)st.txByQos[QOS_HIGH],
-                    (unsigned long)st.txByQos[QOS_NORMAL],
-                    (unsigned long)st.relayed,
-                    (unsigned long)st.acksReceived,
-                    (unsigned long)st.acksSent,
+                    bleBridgeConnected() ? "CONN" : "ADV",
+                    storageHasSd() ? "HUB-32G" : "NO",
+                    storageUserCount(), storageSavedMsgCount(),
                     (unsigned)ESP.getFreeHeap());
     }
 
@@ -103,12 +93,13 @@ void TaskNetwork(void *pv) {
 }
 
 /* =====================================================================
- *  CORE 0 — TAREA API REST (Capa Fog para Semilla_App)
+ *  CORE 0 — TAREA API (HTTP Wi-Fi + Puente Bluetooth BLE)
  * ===================================================================== */
 void TaskWeb(void *pv) {
   (void)pv;
   for (;;) {
     webHandle();
+    bleBridgeHandle();
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
@@ -120,34 +111,40 @@ void setup() {
   Serial.begin(115200);
   delay(1200);
 
-  Serial.println("\n=======================================================");
-  Serial.println("  SEMILLA v2.1 — ESP-NOW QoS Mesh + API + Admin Remoto");
-  Serial.printf("  Placa: %s | Canal: %u | Max TTL: %u | I2C-PnP: %s\n",
-                BOARD_NAME, MESH_WIFI_CHANNEL, MESH_MAX_TTL,
-                ENABLE_I2C_PLUGPLAY ? "ON" : "OFF (solo red)");
-  Serial.println("=======================================================");
+  Serial.println("\n=============================================================");
+  Serial.println("  SEMILLA v3.0 — ESP-NOW QoS + BLE + Servidor MicroSD + DM");
+  Serial.printf("  Placa: %s | Canal: %u | BLE: %s | I2C-PnP: %s\n",
+                BOARD_NAME, MESH_WIFI_CHANNEL,
+                ENABLE_BLE_BRIDGE ? "ON" : "OFF",
+                ENABLE_I2C_PLUGPLAY ? "ON" : "OFF");
+  Serial.println("=============================================================");
 
   storageBegin();
   sensorsBegin();
   chatBegin();
 
-  // Identidad (NVS o auto-MAC) -> SoftAP en canal fijo -> ESP-NOW mismo canal
+  // 1. Identidad + SoftAP Wi-Fi (canal fijo)
   meshInitIdentity();
   webBegin();
 
+  // 2. ESP-NOW (sobre el mismo canal)
   if (!meshBegin()) {
     Serial.println("[FATAL] No se pudo iniciar ESP-NOW. Reiniciando en 5 s...");
     delay(5000);
     ESP.restart();
   }
 
+  // 3. Bluetooth BLE (SIEMPRE despues de Wi-Fi y ESP-NOW para coexistencia limpia!)
+  String bleName = String(AP_SSID_PREFIX) + String(meshMyId());
+  bleBridgeBegin(bleName.c_str(), webBleRpcDispatch);
+
   qTelemetry = xQueueCreate(1, sizeof(TelemetryPayload));
 
   xTaskCreatePinnedToCore(TaskSensors, "sensors", 6144, NULL, 2, NULL, 1);
   xTaskCreatePinnedToCore(TaskNetwork, "network", 8192, NULL, 3, NULL, 0);
-  xTaskCreatePinnedToCore(TaskWeb,     "api",     8192, NULL, 1, NULL, 0);
+  xTaskCreatePinnedToCore(TaskWeb,     "api_ble", 10240, NULL, 1, NULL, 0);
 
-  Serial.println("[SYS] Listo. Conecta Semilla_App al Wi-Fi del nodo.\n");
+  Serial.println("[SYS] Listo! Conecta por Bluetooth BLE o Wi-Fi Semilla-X.\n");
 }
 
 void loop() {

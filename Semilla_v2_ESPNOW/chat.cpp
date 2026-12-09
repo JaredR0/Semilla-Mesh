@@ -1,13 +1,14 @@
 /* =====================================================================
- *  chat.cpp  —  Mensajeria de emergencia Thread-Safe + Estados QoS
+ *  chat.cpp  —  Mensajeria Global + Privada (DM) + Persistencia SD/FS
  * ===================================================================== */
 #include "config.h"
 #include "chat.h"
+#include "storage.h"
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
-#define CHAT_DEDUP_SIZE 48
+#define CHAT_DEDUP_SIZE 64
 
 typedef struct {
   uint8_t  from;
@@ -16,7 +17,7 @@ typedef struct {
   bool     used;
 } ChatDedupKey;
 
-static SemaphoreHandle_t muxChat = nullptr;
+static SemaphoreHandle_t muxChat   = nullptr;
 static ChatEntry         hist[CHAT_HISTORY];
 static uint8_t           histCount = 0;
 static uint32_t          nextUid   = 1;
@@ -27,7 +28,7 @@ static uint8_t           dedupPos  = 0;
 /* ------------------------------------------------------------------ */
 void chatBegin() {
   if (!muxChat) muxChat = xSemaphoreCreateMutex();
-  if (xSemaphoreTake(muxChat, pdMS_TO_TICKS(200)) == pdTRUE) {
+  if (xSemaphoreTake(muxChat, pdMS_TO_TICKS(300)) == pdTRUE) {
     histCount = 0;
     nextUid   = 1;
     dedupPos  = 0;
@@ -35,17 +36,32 @@ void chatBegin() {
     memset(dedup, 0, sizeof(dedup));
     xSemaphoreGive(muxChat);
   }
+
+  // Cargar historial persistido en MicroSD 32GB o LittleFS al arrancar
+  static SavedMessage saved[CHAT_HISTORY];
+  uint8_t n = storageLoadRecentMessages(saved, CHAT_HISTORY);
+  for (uint8_t i = 0; i < n; i++) {
+    chatAdd(saved[i].originId, saved[i].bootId, saved[i].msgId,
+            saved[i].fromCarnet, saved[i].toCarnet,
+            saved[i].senderName, saved[i].text,
+            saved[i].isSos != 0, true, 0, 0, MSG_RECEIVED, false);
+  }
+  if (n > 0) {
+    Serial.printf("[CHAT] Cargados %u mensajes desde respaldo %s\n",
+                  n, storageHasSd() ? "MicroSD" : "LittleFS");
+  }
 }
 
 /* ------------------------------------------------------------------ */
-bool chatAdd(uint8_t from, uint8_t dstId, uint16_t bootId, uint16_t msgId,
-             const char *senderName, const char *text, bool isSos,
-             uint8_t hops, int8_t rssi, MsgDeliveryState initState) {
+bool chatAdd(uint8_t from, uint16_t bootId, uint16_t msgId,
+             const char *fromCarnet, const char *toCarnet,
+             const char *senderName, const char *text,
+             bool isSos, bool isSync, uint8_t hops, int8_t rssi,
+             MsgDeliveryState initState, bool persistToDisk) {
   if (!muxChat || xSemaphoreTake(muxChat, pdMS_TO_TICKS(150)) != pdTRUE) {
     return false;
   }
 
-  // Deduplicacion por ventana circular (from + bootId + msgId)
   for (uint8_t i = 0; i < CHAT_DEDUP_SIZE; i++) {
     if (dedup[i].used &&
         dedup[i].from   == from &&
@@ -62,7 +78,6 @@ bool chatAdd(uint8_t from, uint8_t dstId, uint16_t bootId, uint16_t msgId,
   dedup[dedupPos].used   = true;
   dedupPos = (dedupPos + 1) % CHAT_DEDUP_SIZE;
 
-  // Desplazar para mantener indice 0 = mas reciente
   for (int8_t i = CHAT_HISTORY - 1; i > 0; i--) {
     hist[i] = hist[i - 1];
   }
@@ -71,35 +86,50 @@ bool chatAdd(uint8_t from, uint8_t dstId, uint16_t bootId, uint16_t msgId,
   memset(&e, 0, sizeof(e));
   e.uid      = nextUid++;
   e.from     = from;
-  e.dstId    = dstId;
   e.bootId   = bootId;
   e.msgId    = msgId;
   e.rxMillis = millis();
   e.hops     = hops;
   e.rssi     = rssi;
   e.isSos    = isSos;
+  e.isSync   = isSync;
   e.state    = initState;
   e.ackCount = 0;
 
-  if (senderName && senderName[0]) {
-    strncpy(e.senderName, senderName, NODE_NAME_LEN - 1);
-  } else {
-    snprintf(e.senderName, NODE_NAME_LEN, "Semilla-%u", from);
-  }
-  e.senderName[NODE_NAME_LEN - 1] = '\0';
+  if (fromCarnet && fromCarnet[0]) strncpy(e.fromCarnet, fromCarnet, CARNET_LEN - 1);
+  else snprintf(e.fromCarnet, CARNET_LEN, "N%u", from);
 
-  if (text) {
-    strncpy(e.text, text, CHAT_TEXT_LEN - 1);
-  }
-  e.text[CHAT_TEXT_LEN - 1] = '\0';
+  if (toCarnet && toCarnet[0]) strncpy(e.toCarnet, toCarnet, CARNET_LEN - 1);
+  else e.toCarnet[0] = '\0';
+
+  if (senderName && senderName[0]) strncpy(e.senderName, senderName, NODE_NAME_LEN - 1);
+  else snprintf(e.senderName, NODE_NAME_LEN, "Semilla-%u", from);
+
+  if (text) strncpy(e.text, text, CHAT_TEXT_LEN - 1);
 
   if (histCount < CHAT_HISTORY) histCount++;
 
+  ChatEntry copyForDisk = e;
   xSemaphoreGive(muxChat);
 
-  Serial.printf("[CHAT]%s N%u (%s) #%u [hops=%u %ddBm]: \"%s\"\n",
-                isSos ? " [SOS]" : "", from, e.senderName, msgId,
-                hops, (int)rssi, e.text);
+  if (persistToDisk) {
+    SavedMessage sm = {};
+    sm.originId = copyForDisk.from;
+    sm.bootId   = copyForDisk.bootId;
+    sm.msgId    = copyForDisk.msgId;
+    strncpy(sm.fromCarnet, copyForDisk.fromCarnet, CARNET_LEN - 1);
+    strncpy(sm.toCarnet,   copyForDisk.toCarnet,   CARNET_LEN - 1);
+    strncpy(sm.senderName, copyForDisk.senderName, NODE_NAME_LEN - 1);
+    strncpy(sm.text,       copyForDisk.text,       CHAT_TEXT_LEN - 1);
+    sm.isSos = copyForDisk.isSos ? 1 : 0;
+    storageAppendMessage(sm);
+  }
+
+  Serial.printf("[CHAT]%s %s(%s)->%s #%u: \"%s\"\n",
+                isSos ? " [SOS]" : "",
+                copyForDisk.senderName, copyForDisk.fromCarnet,
+                copyForDisk.toCarnet[0] ? copyForDisk.toCarnet : "TODOS",
+                msgId, copyForDisk.text);
   return true;
 }
 
@@ -107,19 +137,11 @@ bool chatAdd(uint8_t from, uint8_t dstId, uint16_t bootId, uint16_t msgId,
 void chatMarkState(uint8_t from, uint16_t bootId, uint16_t msgId,
                    MsgDeliveryState newState, bool incrementAck) {
   if (!muxChat || xSemaphoreTake(muxChat, pdMS_TO_TICKS(100)) != pdTRUE) return;
-
   for (uint8_t i = 0; i < histCount; i++) {
     if (hist[i].from == from && hist[i].bootId == bootId && hist[i].msgId == msgId) {
-      if (incrementAck && hist[i].ackCount < 250) {
-        hist[i].ackCount++;
-      }
-      // Nunca degradar DELIVERED a IN_MESH ni a FAILED
-      if (hist[i].state == MSG_DELIVERED) {
-        break;
-      }
-      if (hist[i].state == MSG_IN_MESH && newState == MSG_FAILED) {
-        break;
-      }
+      if (incrementAck && hist[i].ackCount < 250) hist[i].ackCount++;
+      if (hist[i].state == MSG_DELIVERED) break;
+      if (hist[i].state == MSG_IN_MESH && newState == MSG_FAILED) break;
       hist[i].state = newState;
       break;
     }
@@ -127,15 +149,11 @@ void chatMarkState(uint8_t from, uint16_t bootId, uint16_t msgId,
   xSemaphoreGive(muxChat);
 }
 
-/* ------------------------------------------------------------------ */
 uint8_t chatSnapshot(ChatEntry *outArr, uint8_t maxCount) {
   if (!outArr || maxCount == 0 || !muxChat) return 0;
   if (xSemaphoreTake(muxChat, pdMS_TO_TICKS(100)) != pdTRUE) return 0;
-
   uint8_t n = (histCount < maxCount) ? histCount : maxCount;
-  for (uint8_t i = 0; i < n; i++) {
-    outArr[i] = hist[i];
-  }
+  for (uint8_t i = 0; i < n; i++) outArr[i] = hist[i];
   xSemaphoreGive(muxChat);
   return n;
 }

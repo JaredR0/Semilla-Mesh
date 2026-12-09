@@ -1,31 +1,47 @@
-# Semilla Mesh v2.2 — 100% Sin Internet (iPhone + Android) & Asistente de Instalación
+# Semilla Mesh v3.0 — Bluetooth BLE + Servidor MicroSD 32 GB + Cuentas & DM
 
-## Cómo funciona SIN INTERNET en iPhone (y Android)
+## Novedades de la versión 3.0
 
-La App completa (`Semilla_App/www/`) se compila y comprime en **22 KB GZIP** (`app_bundle.h`) dentro de cada **ESP32-S3** mediante `python3 Semilla_App/sync_to_esp32.py`.
+1. **Conexión directa por Bluetooth (BLE) sin soltar tu Wi-Fi:**
+   - **Android (`Semilla-App.apk`)**: Plugin nativo `SemillaBlePlugin` con escaneo automático y conexión GATT directa al nodo (`Semilla-XXXX`) sin perder internet ni cambiar de red Wi-Fi.
+   - **iPhone (BLE)**: Abre https://jaredr0.github.io/Semilla-Mesh/ en el navegador gratuito **Bluefy** (App Store) para conectarte por Bluetooth BLE.
+   - **iPhone / Android (100% sin internet, respaldo Wi-Fi SoftAP)**: Conéctate al Wi-Fi `Semilla-<ID>` (contraseña `landivar2026`) y abre **Safari** en `http://192.168.4.1` (pulsa Compartir → Agregar a pantalla de inicio).
+2. **Servidor de Respaldo MicroSD (hasta 32 GB FAT32) en 1 solo nodo:**
+   - Conecta un lector MicroSD SPI en **un solo ESP32-S3** (`SCK=12, MISO=13, MOSI=11, CS=10, VCC, GND`).
+   - El nodo se autoproclama **SD Hub** automáticamente en la malla ESP-NOW y guarda:
+     - Cuentas de usuario (`/semilla/users.tsv`)
+     - Mensajes globales y privados DM (`/semilla/messages.tsv`)
+     - Histórico CSV de telemetría (`/semilla/telemetry.csv`)
+   - Si cualquier otro nodo se cae o apaga y vuelve a entrar a la malla, sincroniza automáticamente las cuentas y mensajes perdidos con el nodo SD Hub.
+3. **Cuentas por Carnet + Chat Privado (DM) + Modo Admin:**
+   - **Estudiantes / Usuarios:** Crea tu cuenta con **Número de Carnet + Nombre + Contraseña** (o ingresa solo con nombre en modo rápido). Con cuenta puedes enviar **mensajes privados 1 a 1 (DM)** a cualquier otro carnet registrado.
+   - **Modo Administrador:** Usuario `Admin` · Contraseña `Landivar2026` (solo desde teléfono en Fase I; desde computadora entra como visor de Dashboard).
 
-1. **En iPhone (100% sin internet, cero bloqueos HTTPS):**
-   - Conecta tu iPhone al Wi-Fi `Semilla-<ID>` (contraseña `landivar2026`).
-   - El portal cautivo abre la App automáticamente, o abre **Safari** en `http://192.168.4.1`.
-   - En Safari pulsa **Compartir (↑) → Agregar a pantalla de inicio**: queda como un ícono nativo en tu iPhone que funciona siempre sin internet.
-2. **En Android:**
-   - Igual que iPhone en `http://192.168.4.1`, **o** escanea el QR para descargar `Semilla-App.apk`.
-3. **En GitHub Pages (Simulador / Demo online):**
-   - Abre https://jaredr0.github.io/Semilla-Mesh/ y pulsa **Modo Simulador** para probar el Dashboard, Topología, Modo Instalación (con control deslizable de distancia/paredes) y Modo Administrador sin hardware.
-
-| App Web (GitHub Pages + Simulador) | APK Android |
+| App Web (GitHub Pages + Simulador / Bluefy BLE) | APK Android v3.0 (BLE Nativo + Auto-WiFi) |
 | :---: | :---: |
 | ![QR Web](https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=https://JaredR0.github.io/Semilla-Mesh/) | ![QR APK](https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=https://github.com/JaredR0/Semilla-Mesh/releases/latest/download/Semilla-App.apk) |
 
 ---
 
-## Nuevo: Modo Instalación en Campo (Site-Survey RF en vivo)
+## Configuración obligatoria en Arduino IDE (ESP32-S3)
 
-1. Coloca el **Nodo 1 (Base)** en el primer punto y enciéndelo.
-2. Lleva el siguiente ESP32-S3 con batería/powerbank, conecta tu **iPhone** a su Wi-Fi e inicia sesión (`admin` / `semilla2026`).
-3. Abre la pestaña **Instalar** y pulsa **Iniciar Medición en Vivo** (opcional: activa **Audio Guía** para escuchar pitidos mientras caminas).
-4. El nodo sondea la red cada **0.6 s** y te muestra un semáforo en vivo:
-   - 🔵 **Excelente (`> -62 dBm`, `PDR ≥ 90%`)**: Muy cerca — puedes alejarte más.
-   - 🟢 **ÓPTIMO (`-62 a -76 dBm`, `PDR ≥ 85%`)**: **¡Punto ideal para instalar!** Pulsa **Fijar y Registrar este Nodo aquí**.
-   - 🟡 **Límite / Inestable (`-77 a -84 dBm` o `PDR 60–84%`)**: Retrocede 3–10 m para evitar desconexiones.
-   - 🔴 **Sin enlace (`≤ -85 dBm` o `PDR < 60%`)**: Regresa hacia el último nodo o agrega un repetidor intermedio.
+Al incluir Wi-Fi + ESP-NOW + Bluetooth BLE + SD + LittleFS en el mismo firmware, selecciona en **Herramientas**:
+
+| Opción | Valor obligatorio |
+|---|---|
+| Placa | **ESP32S3 Dev Module** |
+| Flash Size | **16MB (128Mb)** |
+| Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** |
+| PSRAM | **OPI PSRAM** |
+| USB CDC On Boot | **Enabled** |
+
+## Cableado del módulo MicroSD (solo en 1 nodo Hub)
+
+| Pin MicroSD | GPIO ESP32-S3 |
+|---|---|
+| `CS` | `GPIO 10` |
+| `MOSI` | `GPIO 11` |
+| `SCK` | `GPIO 12` |
+| `MISO` | `GPIO 13` |
+| `VCC` | `5V` (si el módulo trae regulador AMS1117-3.3) o `3.3V` (si es lector directo de 3.3V) |
+| `GND` | `GND` |

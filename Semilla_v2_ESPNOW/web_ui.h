@@ -1,9 +1,15 @@
 /* =====================================================================
- *  web_ui.h  —  API REST JSON pura + Autenticacion + Modo Administrador
- *               (sin HTML embebido: la interfaz vive en Semilla_App)
+ *  web_ui.h  —  Motor API Unificado (HTTP Wi-Fi + Bluetooth BLE)
+ *               Cuentas por Carnet, Mensajes Privados DM, Servidor SD y Admin
  * ===================================================================== */
 #pragma once
 #include <Arduino.h>
 
-void webBegin();
-void webHandle();
+void   webBegin();
+void   webHandle();
+
+// Despachador unificado llamado tambien por ble_bridge.cpp (Bluetooth BLE)
+String webBleRpcDispatch(const String &path,
+                         const String &token,
+                         const String &body,
+                         int &outCode);

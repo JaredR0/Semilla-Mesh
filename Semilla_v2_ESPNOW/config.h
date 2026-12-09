@@ -1,81 +1,82 @@
 /* =====================================================================
- *  config.h  —  Configuracion general — Semilla v2.1 (ESP-NOW QoS Mesh)
+ *  config.h  —  Configuracion general — Semilla v3.0
+ *  ESP-NOW QoS Mesh + Bluetooth BLE + Servidor MicroSD 32GB + Cuentas/DM
  *  Universidad Rafael Landivar — Evolucion Post-CONESCAPAN 2026
- *
- *  ZERO-CONFIG + ADMINISTRACION REMOTA:
- *    Graba EXACTAMENTE el mismo firmware en todos tus ESP32-S3.
- *    Cada placa toma un ID unico inicial de su MAC y luego, desde el
- *    Modo Administrador de la App, puedes asignarles ID (1, 2, 3...),
- *    nombre, permisos (RX/TX/Solo lectura/Repetidor), horarios y claves
- *    sin volver a conectar ningun cable USB.
  * ===================================================================== */
 #pragma once
 
 /* ---------------------------------------------------------------------
- * 1. IDENTIDAD INICIAL (editable remotamente desde la App y guardada en NVS)
+ * 1. IDENTIDAD INICIAL (Zero-Config: graba el MISMO codigo en todos)
  * ------------------------------------------------------------------- */
-#define NODE_ID                 0      // 0 = auto desde MAC (o override en NVS)
+#define NODE_ID                 0      // 0 = auto desde MAC (editable en Admin)
 #define NODE_NAME_DEFAULT       ""     // "" -> "Semilla-<ID>"
 
 /* ---------------------------------------------------------------------
- * 2. SEGURIDAD Y AUTENTICACION (API REST + Modo Administrador)
- *    Credenciales por defecto al primer arranque (editables en la App
- *    y guardadas en memoria NVS).
+ * 2. SEGURIDAD Y AUTENTICACION
+ *    - Modo Administrador: usuario "Admin", contrasena "Landivar2026"
+ *    - Usuarios/Estudiantes: se registran con Carnet + Nombre + Clave
+ *      (almacenados en el Nodo Servidor MicroSD 32GB y replicados en malla)
  * ------------------------------------------------------------------- */
-#define DEFAULT_ADMIN_USER      "admin"
-#define DEFAULT_ADMIN_PASS      "semilla2026"
+#define DEFAULT_ADMIN_USER      "Admin"
+#define DEFAULT_ADMIN_PASS      "Landivar2026"
 #define DEFAULT_VIEWER_USER     "usuario"
-#define DEFAULT_VIEWER_PASS     "landivar2026"
-#define DEFAULT_REQUIRE_LOGIN   1      // 1 = nadie ve datos sin autenticarse
+#define DEFAULT_VIEWER_PASS     "Landivar2026"
+#define DEFAULT_REQUIRE_LOGIN   1
 
-// Fase I: 1 = Modo Administrador solo desde telefono (iPhone/Android).
-// Las computadoras entran unicamente como "usuario" (solo Dashboard).
-// Ponlo en 0 en Fase II si quieres habilitar configuracion desde PC.
+// Fase I: 1 = Modo Administrador reservado al telefono (iPhone/Android).
+// Las computadoras solo ven el Dashboard como viewer.
 #define ADMIN_MOBILE_ONLY       1
 
-// Clave compartida de malla para validar comandos administrativos remotos
-#define MESH_ADMIN_SECRET       0x53454D32UL
+// Secreto compartido de malla para comandos administrativos remotos
+#define MESH_ADMIN_SECRET       0x53454D33UL
 
 /* ---------------------------------------------------------------------
- * 3. TRANSPORTE Y MALLA DESCENTRALIZADA (ESP-NOW)
- *    Arquitectura modular: hoy usa ESP-NOW (0 cables).
- *    Manana se enchufa LoRa SX1262 mediante transport.h sin cambiar la app.
+ * 3. BLUETOOTH BLE + TRANSPORTE ESP-NOW (Coexistencia nativa ESP32-S3)
+ *    - ENABLE_BLE_BRIDGE 1: la App se conecta directo por Bluetooth BLE
+ *      sin desconectar tu telefono del Wi-Fi de casa ni de tus datos!
+ *    - SoftAP se mantiene en paralelo como respaldo 100% sin internet
+ *      para Safari en iPhone (http://192.168.4.1).
  * ------------------------------------------------------------------- */
+#define ENABLE_BLE_BRIDGE       1
 #define TRANSPORT_ESPNOW        1
-#define MESH_WIFI_CHANNEL       6      // Canal unico compartido SoftAP + ESP-NOW
-#define MESH_MAX_TTL            4      // Maximo de saltos multi-hop
+#define MESH_WIFI_CHANNEL       6
+#define MESH_MAX_TTL            4
 #define MAX_MESH_NODES          16
 
-// QoS: reintentos y ventana de ACK para Chat (QOS_HIGH) y SOS/Admin (QOS_CRITICAL)
+// QoS: reintentos y ventana de ACK
 #define QOS_CHAT_RETRIES        3
 #define QOS_SOS_RETRIES         4
 #define QOS_ACK_TIMEOUT_MS      450UL
 
 /* ---------------------------------------------------------------------
- * 4. CAPA FOG — Access Point local (API REST pura para la App)
+ * 4. CAPA FOG — Access Point local (respaldo offline para Safari iOS)
  * ------------------------------------------------------------------- */
 #define AP_SSID_PREFIX          "Semilla-"
 #define AP_PASSWORD             "landivar2026"
 #define WEB_PORT                80
-#define ENABLE_CAPTIVE_PORTAL   1      // Abre la App automaticamente en iPhone/Android sin internet
+#define ENABLE_CAPTIVE_PORTAL   1
 
 /* ---------------------------------------------------------------------
- * 5. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (COMENTADO/LISTO)
- *
- *  Ahorita todo esta en 0 para probar exclusivamente la red ESP-NOW.
- *  Cuando conectes tus placas modulares de sensores por I2C, cambia
- *  ENABLE_I2C_PLUGPLAY a 1 (o descomenta sensores individuales).
+ * 5. NODO SERVIDOR MICROSD 32 GB (Auto-detectado al arrancar!)
+ *    Pon el modulo lector MicroSD SPI en UN solo nodo (usa los pines
+ *    SPI que quedaron libres al quitar el nRF24L01+):
+ *      ESP32-S3: SCK=12, MISO=13, MOSI=11, CS=10
+ *    Si el nodo detecta la MicroSD al arrancar, se convierte en el
+ *    "Servidor de Respaldo" de cuentas, mensajes (globales y privados)
+ *    y telemetria, sincronizando automaticamente a los nodos que caigan.
+ *    Si NO hay MicroSD conectada, arranca normal con LittleFS sin error.
  * ------------------------------------------------------------------- */
-#define SIMULATE_SENSORS_BOOT   0      // Tambien activable desde la App
+#define ENABLE_SD_SERVER        1
+#define MAX_USERS_CACHE         48
+#define MAX_SAVED_MSGS_FS       60     // respaldo en LittleFS (sin SD)
+#define SYNC_BATCH_MSGS         15     // mensajes recientes enviados al resincronizar
 
-// >>> PLUG-AND-PLAY I2C AUTOMATICO (dejar en 0 mientras pruebas solo red) <<<
-// Cuando pongas 1, el ESP32 escanea el bus I2C al arrancar y cada 15 s,
-// detectando automaticamente sensores nativos (AHT20, BME280/BMP280,
-// MPU6050, RTC DS3231/PCF8563), modulos analogicos via ADS1115 (0x48-0x4B)
-// y placas inteligentes "Semilla-Bus" (0x20-0x27) sin tocar el codigo!
-#define ENABLE_I2C_PLUGPLAY     0
+/* ---------------------------------------------------------------------
+ * 6. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (COMENTADO/LISTO)
+ * ------------------------------------------------------------------- */
+#define SIMULATE_SENSORS_BOOT   0
+#define ENABLE_I2C_PLUGPLAY     0      // Cambiar a 1 al conectar sensores I2C
 
-// Sensores clasicos directos (solo si no usas el bus I2C Plug-and-Play):
 //#define HAS_AHT20
 //#define HAS_BME280
 //#define HAS_MPU6050
@@ -88,7 +89,7 @@
 //#define HAS_VBAT_SENSOR
 
 /* ---------------------------------------------------------------------
- * 6. TEMPORIZACION Y DIAGNOSTICO
+ * 7. TEMPORIZACION Y ALMACENAMIENTO
  * ------------------------------------------------------------------- */
 #define BEACON_PERIOD_MS        4000UL
 #define TELEMETRY_PERIOD_MS     6000UL
@@ -99,20 +100,25 @@
 #define FORMAT_ON_BOOT          0
 #define VERBOSE_MESH            0
 
-/* ---------------------------------------------------------------------
- * 7. ALMACENAMIENTO (LittleFS store-and-forward + CSV)
- * ------------------------------------------------------------------- */
 #define BUFFER_FILE             "/buffer.bin"
 #define LOG_FILE                "/datalog.csv"
 #define HEAD_FILE               "/head.idx"
+#define USERS_FILE              "/users.bin"
+#define MSGS_FILE               "/msgs.bin"
+#define SD_DIR                  "/semilla"
+#define SD_USERS_FILE           "/semilla/users.bin"
+#define SD_MSGS_FILE            "/semilla/msgs.bin"
+#define SD_LOG_FILE             "/semilla/telemetry.csv"
 #define MAX_BUFFERED_PKTS       500
 
 /* ---------------------------------------------------------------------
- * 8. PINOUT — Solo ADC1 para analogicos (ADC2 incompatible con Wi-Fi)
- *    Al quitar nRF24 quedan libres GPIO 11,12,13,17,18 en ESP32-S3
- *    (listos para conectar LoRa SX1262 por SPI en la siguiente fase).
+ * 8. PINOUT (ESP32-S3 / ESP32 clasico)
  * ------------------------------------------------------------------- */
 #if CONFIG_IDF_TARGET_ESP32
+  #define PIN_SD_SCK            18
+  #define PIN_SD_MISO           19
+  #define PIN_SD_MOSI           23
+  #define PIN_SD_CS              5
   #define PIN_I2C_SDA           21
   #define PIN_I2C_SCL           22
   #define PIN_PM_RX             16
@@ -125,6 +131,11 @@
   #define PIN_ADC_MQ135         33
   #define BOARD_NAME            "ESP32"
 #else
+  /* ESP32-S3 (N16R8) — Bus SPI libre del nRF24 reutilizado para MicroSD */
+  #define PIN_SD_SCK            12
+  #define PIN_SD_MISO           13
+  #define PIN_SD_MOSI           11
+  #define PIN_SD_CS             10
   #define PIN_I2C_SDA           15
   #define PIN_I2C_SCL           16
   #define PIN_PM_RX             21
@@ -139,7 +150,7 @@
 #endif
 
 /* ---------------------------------------------------------------------
- * 9. CALIBRACION DE SENSORES (ajustar segun divisores fisicos)
+ * 9. CALIBRACION DE SENSORES
  * ------------------------------------------------------------------- */
 #define ZMPT_CAL                0.6200f
 #define ZMPT_NOISE_FLOOR        3.0f

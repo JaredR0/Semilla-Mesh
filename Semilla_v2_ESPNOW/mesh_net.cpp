@@ -22,22 +22,28 @@
 #define FWD_BUF_SIZE      16
 #define PENDING_QOS_SIZE  6
 
-/* --- Comandos internos Web -> TaskNetwork (thread-safe) -------------- */
+/* --- Comandos internos Web/BLE -> TaskNetwork (thread-safe) ---------- */
 enum NetCmdType : uint8_t {
-  CMD_SEND_CHAT   = 1,
-  CMD_SEND_PING   = 2,
-  CMD_SEND_BEACON = 3,
-  CMD_SEND_ADMIN  = 4,
-  CMD_SEND_TIME   = 5
+  CMD_SEND_CHAT     = 1,
+  CMD_SEND_PING     = 2,
+  CMD_SEND_BEACON   = 3,
+  CMD_SEND_ADMIN    = 4,
+  CMD_SEND_TIME     = 5,
+  CMD_SEND_USER     = 6,
+  CMD_SEND_SYNC_REQ = 7
 };
 
 typedef struct {
   NetCmdType      type;
   uint8_t         dstId;
   bool            isSos;
+  char            fromCarnet[CARNET_LEN];
+  char            toCarnet[CARNET_LEN];
+  char            senderName[NODE_NAME_LEN];
   char            text[CHAT_TEXT_LEN];
   AdminCmdPayload adminCmd;
   TimeSyncPayload timeCmd;
+  UserSyncPayload userCmd;
 } NetCmd;
 
 typedef struct {
@@ -129,6 +135,22 @@ static volatile uint32_t g_phyTxFail = 0;
 
 static uint32_t         g_lastBeaconMs = 0;
 static uint32_t         g_lastFlushMs  = 0;
+
+/* --- Estado de sincronizacion con Nodo Servidor MicroSD 32GB --------- */
+static uint8_t          g_sdHubId      = 0;
+static bool             g_syncedOnce   = false;
+static uint32_t         g_lastSyncReqMs = 0;
+
+// Cola de goteo de sincronizacion (solo activa cuando ESTE nodo es Servidor SD)
+static bool             g_hubSyncActive = false;
+static uint8_t          g_hubSyncTarget = MESH_DST_BROADCAST;
+static UserAccount      g_hubUsers[MAX_USERS_CACHE];
+static uint8_t          g_hubUserTotal  = 0;
+static uint8_t          g_hubUserIdx    = 0;
+static SavedMessage     g_hubMsgs[SYNC_BATCH_MSGS];
+static uint8_t          g_hubMsgTotal   = 0;
+static uint8_t          g_hubMsgIdx     = 0;
+static uint32_t         g_hubNextStepMs = 0;
 
 /* --- Callbacks de radio (driver Wi-Fi) ------------------------------- */
 static void onRadioRx(const uint8_t *srcMac, const uint8_t *data, size_t len, int8_t rssi) {
@@ -419,6 +441,9 @@ static void sendBeacon() {
     b.schedStartMin  = g_cfg.schedStartMin;
     b.schedEndMin    = g_cfg.schedEndMin;
     b.hasRtc         = g_timeValid ? 1 : 0;
+    b.hasSdHub       = storageHasSd() ? 1 : 0;
+    b.userCount      = storageUserCount();
+    b.savedMsgCount  = storageSavedMsgCount();
 
     uint32_t now = millis();
     uint8_t k = 0;
@@ -537,10 +562,21 @@ static void handleIncomingFrame(const MeshFrame &rx) {
               n->schedEndMin    = b.schedEndMin;
               n->scheduleActive = (b.scheduleActive != 0);
               n->hasRtc         = (b.hasRtc != 0);
+              n->hasSdHub       = (b.hasSdHub != 0);
+              n->userCount      = b.userCount;
+              n->savedMsgCount  = b.savedMsgCount;
               memcpy(n->linkIds,  b.linkIds,  sizeof(b.linkIds));
               memcpy(n->linkRssi, b.linkRssi, sizeof(b.linkRssi));
+              if (n->hasSdHub) g_sdHubId = n->nodeId;
             }
             xSemaphoreGive(muxNet);
+          }
+
+          // Auto-sincronizar si este nodo NO tiene SD y descubre el Nodo Servidor SD
+          if (b.hasSdHub && !storageHasSd() && !g_syncedOnce &&
+              (millis() - g_lastSyncReqMs > 8000UL)) {
+            g_syncedOnce = true;
+            meshRequestHubSync();
           }
         }
         break;
@@ -575,19 +611,52 @@ static void handleIncomingFrame(const MeshFrame &rx) {
       }
 
       case PKT_CHAT: {
-        // Respeta permiso POL_CHAT_RX (si el Admin desactivo recepcion aqui, no se guarda!)
-        // Nota: las alertas SOS criticas siempre se muestran salvo que POL_CHAT_RX este off
-        // y sea chat normal; aqui respetamos estrictamente POL_CHAT_RX como pidio el Admin.
-        if (rx.payloadLen >= sizeof(ChatPayload) && (g_cfg.policyFlags & POL_CHAT_RX)) {
+        // El Nodo Servidor MicroSD siempre respalda todos los mensajes (globales y DM);
+        // el resto respeta POL_CHAT_RX.
+        if (rx.payloadLen >= sizeof(ChatPayload) &&
+            (storageHasSd() || (g_cfg.policyFlags & POL_CHAT_RX))) {
           ChatPayload c;
           memcpy(&c, rx.payload, sizeof(c));
+          c.fromCarnet[CARNET_LEN - 1]  = '\0';
+          c.toCarnet[CARNET_LEN - 1]    = '\0';
           c.senderName[NODE_NAME_LEN - 1] = '\0';
-          c.text[CHAT_TEXT_LEN - 1]       = '\0';
-          bool added = chatAdd(h.originId, h.dstId, h.bootId, h.seq,
-                               c.senderName, c.text,
+          c.text[CHAT_TEXT_LEN - 1]     = '\0';
+          bool added = chatAdd(h.originId, h.bootId, h.seq,
+                               c.fromCarnet, c.toCarnet, c.senderName, c.text,
                                (c.isSos != 0) || ((h.flags & MFLAG_IS_SOS) != 0),
-                               h.hops, rx.rxRssi, MSG_RECEIVED);
+                               (c.isSync != 0),
+                               h.hops, rx.rxRssi, MSG_RECEIVED, true);
           if (added && (h.flags & MFLAG_NEED_ACK)) sendAckFor(h);
+        }
+        break;
+      }
+
+      case PKT_USER_SYNC: {
+        if (rx.payloadLen >= sizeof(UserSyncPayload)) {
+          UserSyncPayload u;
+          memcpy(&u, rx.payload, sizeof(u));
+          u.carnet[CARNET_LEN - 1]  = '\0';
+          u.name[NODE_NAME_LEN - 1] = '\0';
+          if (u.carnet[0] && u.name[0]) {
+            storageUpsertUser(u.carnet, u.name, u.passHash, true);
+          }
+        }
+        break;
+      }
+
+      case PKT_SYNC_REQ: {
+        // Si ESTE nodo tiene MicroSD (o respaldo) y recibe solicitud, inicia goteo
+        if ((storageHasSd() || storageSavedMsgCount() > 0 || storageUserCount() > 0) &&
+            !g_hubSyncActive) {
+          g_hubSyncTarget = h.originId;
+          g_hubUserTotal  = storageListUsers(g_hubUsers, MAX_USERS_CACHE);
+          g_hubUserIdx    = 0;
+          g_hubMsgTotal   = storageLoadRecentMessages(g_hubMsgs, SYNC_BATCH_MSGS);
+          g_hubMsgIdx     = 0;
+          g_hubSyncActive = (g_hubUserTotal > 0 || g_hubMsgTotal > 0);
+          g_hubNextStepMs = millis() + 120;
+          Serial.printf("[SYNC-HUB] Sincronizando N#%u (%u cuentas, %u mensajes)\n",
+                        h.originId, g_hubUserTotal, g_hubMsgTotal);
         }
         break;
       }
@@ -730,31 +799,37 @@ static void handleIncomingFrame(const MeshFrame &rx) {
 }
 
 /* --- Ejecucion interna de comandos en TaskNetwork -------------------- */
-static void execSendChat(const char *text, bool isSos, uint8_t dstId) {
-  if (!text || !text[0]) return;
+static void execSendChat(const NetCmd &cmd) {
+  if (!cmd.text[0]) return;
   uint16_t seq = nextSeq();
-  char myName[NODE_NAME_LEN];
-  meshGetMyName(myName, sizeof(myName));
 
-  chatAdd(g_myId, dstId, g_myBootId, seq, myName, text, isSos, 0, 0, MSG_SENDING);
+  char fallbackName[NODE_NAME_LEN];
+  meshGetMyName(fallbackName, sizeof(fallbackName));
+  const char *sName = cmd.senderName[0] ? cmd.senderName : fallbackName;
+
+  chatAdd(g_myId, g_myBootId, seq, cmd.fromCarnet, cmd.toCarnet, sName,
+          cmd.text, cmd.isSos, false, 0, 0, MSG_SENDING, true);
 
   MeshFrame f = {};
   f.hdr.magic     = MESH_MAGIC;
   f.hdr.version   = MESH_PROTO_VERSION;
   f.hdr.type      = PKT_CHAT;
-  f.hdr.qos       = isSos ? QOS_CRITICAL : QOS_HIGH;
+  f.hdr.qos       = cmd.isSos ? QOS_CRITICAL : QOS_HIGH;
   f.hdr.originId  = g_myId;
   f.hdr.lastHopId = g_myId;
-  f.hdr.dstId     = dstId;
+  f.hdr.dstId     = MESH_DST_BROADCAST;
   f.hdr.ttl       = MESH_MAX_TTL;
-  f.hdr.flags     = MFLAG_NEED_ACK | (isSos ? MFLAG_IS_SOS : 0);
+  f.hdr.flags     = MFLAG_NEED_ACK | (cmd.isSos ? MFLAG_IS_SOS : 0);
   f.hdr.bootId    = g_myBootId;
   f.hdr.seq       = seq;
 
   ChatPayload c = {};
-  strncpy(c.senderName, myName, NODE_NAME_LEN - 1);
-  strncpy(c.text,       text,   CHAT_TEXT_LEN - 1);
-  c.isSos = isSos ? 1 : 0;
+  strncpy(c.fromCarnet, cmd.fromCarnet, CARNET_LEN - 1);
+  strncpy(c.toCarnet,   cmd.toCarnet,   CARNET_LEN - 1);
+  strncpy(c.senderName, sName,          NODE_NAME_LEN - 1);
+  strncpy(c.text,       cmd.text,       CHAT_TEXT_LEN - 1);
+  c.isSos  = cmd.isSos ? 1 : 0;
+  c.isSync = 0;
   memcpy(f.payload, &c, sizeof(c));
   f.payloadLen = sizeof(c);
 
@@ -762,7 +837,7 @@ static void execSendChat(const char *text, bool isSos, uint8_t dstId) {
   for (int i = 0; i < PENDING_QOS_SIZE; i++) {
     if (!g_pending[i].active) {
       g_pending[i].active         = true;
-      g_pending[i].retriesLeft    = isSos ? QOS_SOS_RETRIES : QOS_CHAT_RETRIES;
+      g_pending[i].retriesLeft    = cmd.isSos ? QOS_SOS_RETRIES : QOS_CHAT_RETRIES;
       g_pending[i].gotPassiveAck  = false;
       g_pending[i].gotExplicitAck = false;
       g_pending[i].nextRetryMs    = millis() + QOS_ACK_TIMEOUT_MS;
@@ -770,6 +845,48 @@ static void execSendChat(const char *text, bool isSos, uint8_t dstId) {
       break;
     }
   }
+  enqueueTx(f);
+}
+
+static void execSendUserSync(const UserSyncPayload &u, uint8_t dstId = MESH_DST_BROADCAST) {
+  MeshFrame f = {};
+  f.hdr.magic     = MESH_MAGIC;
+  f.hdr.version   = MESH_PROTO_VERSION;
+  f.hdr.type      = PKT_USER_SYNC;
+  f.hdr.qos       = QOS_HIGH;
+  f.hdr.originId  = g_myId;
+  f.hdr.lastHopId = g_myId;
+  f.hdr.dstId     = dstId;
+  f.hdr.ttl       = MESH_MAX_TTL;
+  f.hdr.bootId    = g_myBootId;
+  f.hdr.seq       = nextSeq();
+  memcpy(f.payload, &u, sizeof(u));
+  f.payloadLen = sizeof(u);
+  dedupCheckAndAdd(f.hdr.originId, f.hdr.bootId, f.hdr.seq);
+  enqueueTx(f);
+}
+
+static void execSendSyncReq() {
+  g_lastSyncReqMs = millis();
+  MeshFrame f = {};
+  f.hdr.magic     = MESH_MAGIC;
+  f.hdr.version   = MESH_PROTO_VERSION;
+  f.hdr.type      = PKT_SYNC_REQ;
+  f.hdr.qos       = QOS_HIGH;
+  f.hdr.originId  = g_myId;
+  f.hdr.lastHopId = g_myId;
+  f.hdr.dstId     = (g_sdHubId > 0) ? g_sdHubId : MESH_DST_BROADCAST;
+  f.hdr.ttl       = MESH_MAX_TTL;
+  f.hdr.bootId    = g_myBootId;
+  f.hdr.seq       = nextSeq();
+
+  SyncReqPayload req = {};
+  req.knownMsgs  = storageSavedMsgCount();
+  req.knownUsers = storageUserCount();
+  req.reqId      = f.hdr.seq;
+  memcpy(f.payload, &req, sizeof(req));
+  f.payloadLen = sizeof(req);
+  dedupCheckAndAdd(f.hdr.originId, f.hdr.bootId, f.hdr.seq);
   enqueueTx(f);
 }
 
@@ -972,16 +1089,42 @@ bool meshPublishTelemetry(const TelemetryPayload &tel) {
   return enqueueTx(f);
 }
 
-bool meshSendChat(const char *text, bool isSos, uint8_t dstId) {
+bool meshSendChat(const char *fromCarnet, const char *toCarnet,
+                  const char *senderName, const char *text, bool isSos) {
   if (!text || !text[0] || !qCmd) return false;
   if (!(g_cfg.policyFlags & POL_CHAT_TX)) return false;
 
   NetCmd cmd = {};
   cmd.type  = CMD_SEND_CHAT;
-  cmd.dstId = dstId;
   cmd.isSos = isSos;
+  if (fromCarnet) strncpy(cmd.fromCarnet, fromCarnet, CARNET_LEN - 1);
+  if (toCarnet)   strncpy(cmd.toCarnet,   toCarnet,   CARNET_LEN - 1);
+  if (senderName) strncpy(cmd.senderName, senderName, NODE_NAME_LEN - 1);
   strncpy(cmd.text, text, CHAT_TEXT_LEN - 1);
   return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+
+bool meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash) {
+  if (!carnet || !carnet[0] || !name || !name[0] || !qCmd) return false;
+  NetCmd cmd = {};
+  cmd.type = CMD_SEND_USER;
+  strncpy(cmd.userCmd.carnet, carnet, CARNET_LEN - 1);
+  strncpy(cmd.userCmd.name,   name,   NODE_NAME_LEN - 1);
+  cmd.userCmd.passHash = passHash;
+  cmd.userCmd.flags    = 1;
+  return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+
+bool meshRequestHubSync() {
+  if (!qCmd) return false;
+  NetCmd cmd = {};
+  cmd.type = CMD_SEND_SYNC_REQ;
+  return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+
+uint8_t meshSdHubNodeId() {
+  if (storageHasSd()) return g_myId;
+  return g_sdHubId;
 }
 
 uint16_t meshTriggerPing() {
@@ -1023,14 +1166,16 @@ void meshTick() {
     ESP.restart();
   }
 
-  // 0. Comandos desde API REST
+  // 0. Comandos desde API REST / BLE
   NetCmd cmd;
   while (qCmd && xQueueReceive(qCmd, &cmd, 0) == pdTRUE) {
-    if      (cmd.type == CMD_SEND_CHAT)   execSendChat(cmd.text, cmd.isSos, cmd.dstId);
-    else if (cmd.type == CMD_SEND_PING)   execSendPing();
-    else if (cmd.type == CMD_SEND_BEACON) sendBeacon();
-    else if (cmd.type == CMD_SEND_ADMIN)  execSendAdmin(cmd.dstId, cmd.adminCmd);
-    else if (cmd.type == CMD_SEND_TIME)   execSendTime(cmd.timeCmd);
+    if      (cmd.type == CMD_SEND_CHAT)     execSendChat(cmd);
+    else if (cmd.type == CMD_SEND_PING)     execSendPing();
+    else if (cmd.type == CMD_SEND_BEACON)   sendBeacon();
+    else if (cmd.type == CMD_SEND_ADMIN)    execSendAdmin(cmd.dstId, cmd.adminCmd);
+    else if (cmd.type == CMD_SEND_TIME)     execSendTime(cmd.timeCmd);
+    else if (cmd.type == CMD_SEND_USER)     execSendUserSync(cmd.userCmd);
+    else if (cmd.type == CMD_SEND_SYNC_REQ) execSendSyncReq();
   }
 
   // 1. Tramas entrantes
@@ -1199,6 +1344,47 @@ void meshTick() {
           }
         }
       }
+    }
+  }
+
+  // 6b. Goteo de sincronizacion del Nodo Servidor MicroSD hacia nodos recuperados
+  if (g_hubSyncActive && (int32_t)(now - g_hubNextStepMs) >= 0) {
+    g_hubNextStepMs = now + 160UL;
+    if (g_hubUserIdx < g_hubUserTotal) {
+      UserSyncPayload u = {};
+      strncpy(u.carnet, g_hubUsers[g_hubUserIdx].carnet, CARNET_LEN - 1);
+      strncpy(u.name,   g_hubUsers[g_hubUserIdx].name,   NODE_NAME_LEN - 1);
+      u.passHash = g_hubUsers[g_hubUserIdx].passHash;
+      u.flags    = 1;
+      execSendUserSync(u, g_hubSyncTarget);
+      g_hubUserIdx++;
+    } else if (g_hubMsgIdx < g_hubMsgTotal) {
+      const SavedMessage &sm = g_hubMsgs[g_hubMsgIdx++];
+      MeshFrame f = {};
+      f.hdr.magic     = MESH_MAGIC;
+      f.hdr.version   = MESH_PROTO_VERSION;
+      f.hdr.type      = PKT_CHAT;
+      f.hdr.qos       = QOS_NORMAL;
+      f.hdr.originId  = sm.originId;
+      f.hdr.lastHopId = g_myId;
+      f.hdr.dstId     = g_hubSyncTarget;
+      f.hdr.ttl       = MESH_MAX_TTL;
+      f.hdr.bootId    = sm.bootId;
+      f.hdr.seq       = sm.msgId;
+
+      ChatPayload c = {};
+      strncpy(c.fromCarnet, sm.fromCarnet, CARNET_LEN - 1);
+      strncpy(c.toCarnet,   sm.toCarnet,   CARNET_LEN - 1);
+      strncpy(c.senderName, sm.senderName, NODE_NAME_LEN - 1);
+      strncpy(c.text,       sm.text,       CHAT_TEXT_LEN - 1);
+      c.isSos  = sm.isSos;
+      c.isSync = 1;
+      memcpy(f.payload, &c, sizeof(c));
+      f.payloadLen = sizeof(c);
+      enqueueTx(f);
+    } else {
+      g_hubSyncActive = false;
+      Serial.println("[SYNC-HUB] Sincronizacion completada.");
     }
   }
 }

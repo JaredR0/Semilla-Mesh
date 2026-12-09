@@ -60,10 +60,16 @@ bool transportBegin(uint8_t channel,
   g_txCb    = txCb;
   g_channel = channel;
 
-  // WIFI_AP_STA permite SoftAP (dashboard web) y ESP-NOW simultaneos
+  // WIFI_AP_STA permite SoftAP (respaldo Safari iOS) + ESP-NOW simultaneos.
+  // IMPORTANTE: cuando BLE esta activo, ESP-IDF exige WIFI_PS_MIN_MODEM
+  // para que el coex manager reparta la antena 2.4GHz entre Wi-Fi y BLE.
   WiFi.mode(WIFI_AP_STA);
+#if ENABLE_BLE_BRIDGE
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+#else
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);
+#endif
 
   // Fijar canal primario antes de inicializar ESP-NOW
   esp_wifi_set_channel(g_channel, WIFI_SECOND_CHAN_NONE);

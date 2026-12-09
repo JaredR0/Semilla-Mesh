@@ -1,22 +1,23 @@
 /* =====================================================================
- *  web_ui.cpp  —  Servidor API REST JSON + Auth (Admin / Usuario) + CORS
+ *  web_ui.cpp  —  API REST Unificada (HTTP Wi-Fi + Bluetooth BLE) v3.0
  *
- *  Elimina por completo el HTML embebido del ESP32-S3. La App externa
- *  (Web/PWA o Android APK) consume esta API en http://192.168.4.1:
- *
- *    GET  /                -> Descubrimiento basico (id, nombre, version)
- *    POST /api/login       -> Autenticacion (u, p) -> token + rol
- *    POST /api/logout      -> Cierra sesion
- *    GET  /api/state       -> Estado completo (nodos, sensores, QoS, chat, politicas)
- *    POST /api/msg         -> Enviar chat / SOS (respeta POL_CHAT_TX!)
- *    POST /api/ping        -> Lanzar Ping multi-salto
- *    POST /api/time        -> Sincronizar reloj (epoch, tz) en toda la malla
- *    GET  /api/csv         -> Descargar CSV historico
- *
- *    --- SOLO MODO ADMINISTRADOR (rol = admin) ---
- *    POST /api/admin/node  -> Configurar ESTE o CUALQUIER nodo remoto (ID,
- *                             nombre, permisos RX/TX/Relay/Tel/Sim, horario, reboot)
- *    POST /api/admin/auth  -> Cambiar claves de Admin/Usuario y login obligatorio
+ *  Endpoints (funcionan IDENTICOS por HTTP Wi-Fi y por Bluetooth BLE!):
+ *    GET  /                  -> App Semilla v3.0 comprimida GZIP (respaldo Safari iOS)
+ *    GET  /api/info          -> Descubrimiento basico
+ *    POST /api/register      -> Crear cuenta (carnet, name, p) + replica a malla/SD
+ *    POST /api/login         -> Admin/Landivar2026 | Carnet+clave | usuario/Landivar2026
+ *    POST /api/logout        -> Cerrar sesion
+ *    GET  /api/state         -> Estado completo (nodos, sensores, SD Hub, usuarios, DM, QoS)
+ *    POST /api/msg           -> Chat Global o Mensaje Privado DM (t, to, sos)
+ *    POST /api/sync          -> Solicitar sincronizacion con Nodo Servidor MicroSD
+ *    POST /api/ping          -> Lanzar Ping multi-salto
+ *    POST /api/install/start -> Iniciar sonda RF Site-Survey
+ *    POST /api/install/stop  -> Detener sonda RF
+ *    GET  /api/install       -> Reporte en vivo de instalacion
+ *    POST /api/time          -> Sincronizar reloj a toda la malla
+ *    GET  /api/csv           -> Descargar CSV historico
+ *    POST /api/admin/node    -> Configuracion remota de cualquier nodo (solo Admin)
+ *    POST /api/admin/auth    -> Seguridad y contrasenas (solo Admin)
  * ===================================================================== */
 #include "config.h"
 #include "web_ui.h"
@@ -26,6 +27,7 @@
 #include "storage.h"
 #include "transport.h"
 #include "i2c_plugplay.h"
+#include "ble_bridge.h"
 #include "app_bundle.h"
 
 #include <WiFi.h>
@@ -39,30 +41,96 @@ static DNSServer dnsServer;
 
 static const char ICON_SVG[] PROGMEM =
   "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'>"
-  "<rect width='128' height='128' rx='28' fill='#080d16'/>"
+  "<rect width='128' height='128' rx='28' fill='#070b14'/>"
   "<circle cx='64' cy='64' r='36' fill='#38bdf8'/>"
   "<text x='64' y='77' text-anchor='middle' fill='#04121f' font-family='sans-serif' font-weight='900' font-size='44'>S</text>"
   "</svg>";
 
-/* --- Gestor ligero de sesiones en RAM (hasta 6 tokens activos) ------- */
-#define MAX_SESSIONS     6
-#define SESSION_TTL_MS   (2UL * 3600UL * 1000UL) // 2 horas
+/* --- Sesiones activas en RAM ----------------------------------------- */
+#define MAX_SESSIONS     8
+#define SESSION_TTL_MS   (4UL * 3600UL * 1000UL)
 
 enum AuthRole : uint8_t {
   ROLE_NONE   = 0,
-  ROLE_VIEWER = 1,
-  ROLE_ADMIN  = 2
+  ROLE_VIEWER = 1,   // Monitor PC o invitado
+  ROLE_USER   = 2,   // Estudiante con Carnet + Nombre (chat global + DM)
+  ROLE_ADMIN  = 3    // Administrador (Admin / Landivar2026)
 };
 
 typedef struct {
   bool     active;
   char     token[33];
-  char     user[20];
+  char     carnet[CARNET_LEN];
+  char     displayName[NODE_NAME_LEN];
   AuthRole role;
+  bool     desktopOnly;
   uint32_t expiresMs;
 } SessionSlot;
 
 static SessionSlot g_sessions[MAX_SESSIONS];
+
+/* --- Helpers URL-decode y parser de form-urlencoded (para BLE y HTTP) */
+static String urlDecode(const String &src) {
+  String out;
+  out.reserve(src.length());
+  for (size_t i = 0; i < src.length(); i++) {
+    char c = src[i];
+    if (c == '+') {
+      out += ' ';
+    } else if (c == '%' && i + 2 < src.length()) {
+      auto hex = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return 0;
+      };
+      char dec = (char)((hex(src[i + 1]) << 4) | hex(src[i + 2]));
+      out += dec;
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+static bool getFormParam(const String &body, const char *key, String &outVal) {
+  String prefix = String(key) + "=";
+  int start = 0;
+  while (start <= (int)body.length()) {
+    int amp = body.indexOf('&', start);
+    String pair = (amp < 0) ? body.substring(start) : body.substring(start, amp);
+    if (pair.startsWith(prefix)) {
+      outVal = urlDecode(pair.substring(prefix.length()));
+      return true;
+    }
+    if (amp < 0) break;
+    start = amp + 1;
+  }
+  return false;
+}
+
+static String httpBodyFromServer() {
+  String b;
+  int n = server.args();
+  for (int i = 0; i < n; i++) {
+    if (server.argName(i) == "plain") continue;
+    if (b.length()) b += '&';
+    b += server.argName(i);
+    b += '=';
+    // Re-encode basico para preservar '&' y '='
+    String v = server.arg(i);
+    for (size_t k = 0; k < v.length(); k++) {
+      char c = v[k];
+      if (c == '&')      b += "%26";
+      else if (c == '=') b += "%3D";
+      else if (c == '%') b += "%25";
+      else if (c == '+') b += "%2B";
+      else               b += c;
+    }
+  }
+  return b;
+}
 
 static void sendCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -94,22 +162,17 @@ static void appendJsonEscaped(String &j, const char *s) {
   j += '"';
 }
 
-static String extractToken() {
-  if (server.hasHeader("X-Auth-Token")) {
-    return server.header("X-Auth-Token");
-  }
+static String extractHttpToken() {
+  if (server.hasHeader("X-Auth-Token")) return server.header("X-Auth-Token");
   if (server.hasHeader("Authorization")) {
     String a = server.header("Authorization");
     if (a.startsWith("Bearer ")) return a.substring(7);
   }
-  if (server.hasArg("token")) {
-    return server.arg("token");
-  }
+  if (server.hasArg("token")) return server.arg("token");
   return "";
 }
 
-/* Detecta si la peticion proviene de un telefono (iPhone/Android) o de PC */
-static bool isMobileClient() {
+static bool isHttpMobileClient() {
   if (!server.hasHeader("User-Agent")) return false;
   String ua = server.header("User-Agent");
   return (ua.indexOf("iPhone")     >= 0 ||
@@ -119,36 +182,21 @@ static bool isMobileClient() {
           ua.indexOf("SemillaApp") >= 0);
 }
 
-static AuthRole currentRole() {
-  String tok = extractToken();
+static SessionSlot *findSession(const String &tok) {
+  if (!tok.length()) return nullptr;
   uint32_t now = millis();
-  if (tok.length() > 0) {
-    for (int i = 0; i < MAX_SESSIONS; i++) {
-      if (g_sessions[i].active &&
-          (int32_t)(g_sessions[i].expiresMs - now) > 0 &&
-          tok.equals(g_sessions[i].token)) {
-        return g_sessions[i].role;
-      }
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    if (g_sessions[i].active &&
+        (int32_t)(g_sessions[i].expiresMs - now) > 0 &&
+        tok.equals(g_sessions[i].token)) {
+      return &g_sessions[i];
     }
   }
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-  if (!cfg.requireLogin) return ROLE_VIEWER;
-  return ROLE_NONE;
+  return nullptr;
 }
 
-static bool requireRole(AuthRole minRole) {
-  AuthRole r = currentRole();
-  if (r >= minRole) return true;
-  if (r == ROLE_NONE) {
-    sendJson(401, "{\"error\":\"Autenticacion requerida\"}");
-  } else {
-    sendJson(403, "{\"error\":\"Requiere Modo Administrador\"}");
-  }
-  return false;
-}
-
-static String createSession(const char *user, AuthRole role) {
+static String createSession(const char *carnet, const char *displayName,
+                            AuthRole role, bool desktopOnly) {
   int slot = 0;
   uint32_t now = millis();
   for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -158,109 +206,19 @@ static String createSession(const char *user, AuthRole role) {
     }
   }
   SessionSlot &s = g_sessions[slot];
-  s.active    = true;
-  s.role      = role;
-  s.expiresMs = now + SESSION_TTL_MS;
-  strncpy(s.user, user, sizeof(s.user) - 1);
-  s.user[sizeof(s.user) - 1] = '\0';
+  memset(&s, 0, sizeof(s));
+  s.active      = true;
+  s.role        = role;
+  s.desktopOnly = desktopOnly;
+  s.expiresMs   = now + SESSION_TTL_MS;
+  strncpy(s.carnet,      carnet,      CARNET_LEN - 1);
+  strncpy(s.displayName, displayName, NODE_NAME_LEN - 1);
   snprintf(s.token, sizeof(s.token), "%08lX%08lX%08lX%08lX",
            (unsigned long)esp_random(), (unsigned long)esp_random(),
            (unsigned long)esp_random(), (unsigned long)esp_random());
   return String(s.token);
 }
 
-/* --- GET / (sirve Semilla App v2.2 comprimida GZIP — 100% sin internet) */
-static void handleRoot() {
-  sendCorsHeaders();
-  server.sendHeader("Content-Encoding", "gzip");
-  server.sendHeader("Cache-Control", "no-cache");
-  server.send_P(200, "text/html; charset=utf-8",
-                reinterpret_cast<const char *>(APP_BUNDLE_GZ),
-                APP_BUNDLE_GZ_LEN);
-}
-
-static void handleIcon() {
-  server.sendHeader("Cache-Control", "public, max-age=86400");
-  server.send_P(200, "image/svg+xml", ICON_SVG);
-}
-
-static void handleCaptiveRedirect() {
-  server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
-  server.send(302, "text/plain", "");
-}
-
-/* --- GET /api/info (descubrimiento JSON sin credenciales) ------------ */
-static void handleInfo() {
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-  char name[NODE_NAME_LEN];
-  meshGetMyName(name, sizeof(name));
-
-  bool mobile = isMobileClient();
-  String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"2.3\"";
-  j += ",\"id\":" + String(meshMyId());
-  j += ",\"name\":"; appendJsonEscaped(j, name);
-  j += ",\"radio\":"; appendJsonEscaped(j, transportName());
-  j += ",\"ch\":" + String(transportChannel());
-  j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
-  j += ",\"isMobile\":" + String(mobile ? "true" : "false");
-  j += ",\"adminMobileOnly\":" + String(ADMIN_MOBILE_ONLY ? "true" : "false");
-  j += "}";
-  sendJson(200, j);
-}
-
-/* --- POST /api/login ------------------------------------------------- */
-static void handleLogin() {
-  String u = server.hasArg("u") ? server.arg("u") : "";
-  String p = server.hasArg("p") ? server.arg("p") : "";
-  u.trim();
-
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-
-  bool mobile = isMobileClient();
-  AuthRole role = ROLE_NONE;
-  if (u.equalsIgnoreCase(DEFAULT_ADMIN_USER) && p.equals(cfg.adminPass)) {
-#if ADMIN_MOBILE_ONLY
-    if (!mobile) {
-      sendJson(403, "{\"ok\":false,\"error\":\"Modo Administrador exclusivo de telefono en Fase I. En computadora ingresa como 'usuario' para ver el Dashboard.\"}");
-      return;
-    }
-#endif
-    role = ROLE_ADMIN;
-  } else if (u.equalsIgnoreCase(DEFAULT_VIEWER_USER) && p.equals(cfg.viewerPass)) {
-    role = ROLE_VIEWER;
-  }
-
-  if (role == ROLE_NONE) {
-    sendJson(401, "{\"ok\":false,\"error\":\"Usuario o contrasena incorrectos\"}");
-    return;
-  }
-
-  String tok = createSession(u.c_str(), role);
-  String j = "{\"ok\":true,\"token\":\"";
-  j += tok;
-  j += "\",\"role\":\"";
-  j += (role == ROLE_ADMIN ? "admin" : "viewer");
-  j += "\",\"desktopMonitor\":";
-  j += (!mobile ? "true" : "false");
-  j += ",\"user\":";
-  appendJsonEscaped(j, u.c_str());
-  j += ",\"nodeId\":" + String(meshMyId()) + "}";
-  sendJson(200, j);
-}
-
-static void handleLogout() {
-  String tok = extractToken();
-  for (int i = 0; i < MAX_SESSIONS; i++) {
-    if (g_sessions[i].active && tok.equals(g_sessions[i].token)) {
-      g_sessions[i].active = false;
-    }
-  }
-  sendJson(200, "{\"ok\":true}");
-}
-
-/* --- Helper telemetria JSON ------------------------------------------ */
 static void appendTelJson(String &j, const TelemetryPayload &d) {
   j += "{";
   j += "\"up\":"    + String(d.uptime_s);
@@ -281,339 +239,545 @@ static void appendTelJson(String &j, const TelemetryPayload &d) {
   j += "}";
 }
 
-/* --- GET /api/state (estado completo para la App) -------------------- */
-static void handleState() {
-  if (!requireRole(ROLE_VIEWER)) return;
+/* =====================================================================
+ *  DESPACHADOR UNIFICADO (SIRVE TANTO HTTP WI-FI COMO BLUETOOTH BLE)
+ * ===================================================================== */
+static String dispatchApi(const String &path, const String &tok,
+                          const String &body, bool isMobile, int &code) {
+  code = 200;
 
-  AuthRole role = currentRole();
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-
-  MeshStats st;
-  meshGetStats(st);
-
-  TelemetryPayload localTel = {};
-  int16_t localHist[NODE_HIST_LEN] = {0};
-  uint8_t localHistCnt = 0;
-  meshGetLocalTelemetry(localTel, localHist, &localHistCnt);
-
-  char myMac[20];
-  meshGetMacStr(myMac, sizeof(myMac));
-
-  static NodeRecord nodesSnap[MAX_MESH_NODES];
-  uint8_t nodeCount = meshSnapshotNodes(nodesSnap, MAX_MESH_NODES);
-
-  static ChatEntry chatSnap[CHAT_HISTORY];
-  uint8_t chatCnt = chatSnapshot(chatSnap, CHAT_HISTORY);
-
-  static PingResult pingSnap[MAX_MESH_NODES];
-  uint16_t lastPingId = 0;
-  uint8_t pingCnt = meshSnapshotPings(pingSnap, MAX_MESH_NODES, &lastPingId);
-
-  uint32_t totalPhy = st.txOk + st.txFail;
-  float pdr = (totalPhy > 0) ? (100.0f * st.txOk / totalPhy) : 100.0f;
-  uint32_t now = millis();
-
-  String j;
-  j.reserve(4608);
-  j += "{";
-  j += "\"id\":"            + String(meshMyId());
-  j += ",\"name\":";        appendJsonEscaped(j, cfg.nodeName);
-  j += ",\"mac\":";         appendJsonEscaped(j, myMac);
-  j += ",\"role\":\"";      j += (role == ROLE_ADMIN ? "admin" : "viewer"); j += "\"";
-  j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
-  j += ",\"radio\":";       appendJsonEscaped(j, transportName());
-  j += ",\"ch\":"           + String(transportChannel());
-  j += ",\"up\":"           + String(now / 1000UL);
-  j += ",\"heap\":"         + String(ESP.getFreeHeap());
-  j += ",\"freeFs\":"       + String(storageFreeBytes());
-  j += ",\"pending\":"      + String(storagePending());
-  j += ",\"sim\":"          + String(sensorsGetSimMode() ? "true" : "false");
-  j += ",\"policy\":"       + String(cfg.policyFlags);
-  j += ",\"schedStart\":"   + String(cfg.schedStartMin);
-  j += ",\"schedEnd\":"     + String(cfg.schedEndMin);
-  j += ",\"schedActive\":"  + String(meshIsScheduleActive() ? "true" : "false");
-  j += ",\"hasTime\":"      + String(meshHasValidTime() ? "true" : "false");
-  j += ",\"epoch\":"        + String(meshNowEpoch());
-  j += ",\"tz\":"           + String(meshTzOffsetMin());
-  j += ",\"i2cMask\":"      + String(i2cPlugPlayDetectedMask());
-  j += ",\"i2cEnabled\":"   + String(ENABLE_I2C_PLUGPLAY ? "true" : "false");
-  j += ",\"latestUid\":"    + String(chatLatestUid());
-
-  j += ",\"qos\":{";
-  j += "\"pdr\":"       + String(pdr, 1);
-  j += ",\"txOk\":"     + String(st.txOk);
-  j += ",\"txFail\":"   + String(st.txFail);
-  j += ",\"txCrit\":"   + String(st.txByQos[QOS_CRITICAL]);
-  j += ",\"txHigh\":"   + String(st.txByQos[QOS_HIGH]);
-  j += ",\"txNorm\":"   + String(st.txByQos[QOS_NORMAL]);
-  j += ",\"rxCrit\":"   + String(st.rxByQos[QOS_CRITICAL]);
-  j += ",\"rxHigh\":"   + String(st.rxByQos[QOS_HIGH]);
-  j += ",\"rxNorm\":"   + String(st.rxByQos[QOS_NORMAL]);
-  j += ",\"relayed\":"  + String(st.relayed);
-  j += ",\"dups\":"     + String(st.dupDropped);
-  j += ",\"ackTx\":"    + String(st.acksSent);
-  j += ",\"ackRx\":"    + String(st.acksReceived);
-  j += ",\"retries\":"  + String(st.retries);
-  j += ",\"buf\":"      + String(st.buffered);
-  j += ",\"rep\":"      + String(st.replayed);
-  j += ",\"direct\":"   + String(st.directNeighbors);
-  j += ",\"total\":"    + String(st.totalNodes);
-  j += ",\"avgRssi\":"  + String((int)st.avgRssi);
-  j += "}";
-
-  j += ",\"local\":";
-  appendTelJson(j, localTel);
-  j += ",\"localHist\":[";
-  for (uint8_t i = 0; i < localHistCnt; i++) {
-    if (i) j += ",";
-    j += String(localHist[i] / 100.0f, 1);
+  /* --- /api/info ----------------------------------------------------- */
+  if (path == "/api/info") {
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+    char name[NODE_NAME_LEN];
+    meshGetMyName(name, sizeof(name));
+    String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"3.0\"";
+    j += ",\"id\":"              + String(meshMyId());
+    j += ",\"name\":";           appendJsonEscaped(j, name);
+    j += ",\"radio\":";          appendJsonEscaped(j, transportName());
+    j += ",\"ch\":"              + String(transportChannel());
+    j += ",\"ble\":"             + String(ENABLE_BLE_BRIDGE ? "true" : "false");
+    j += ",\"hasSd\":"           + String(storageHasSd() ? "true" : "false");
+    j += ",\"sdHubId\":"         + String(meshSdHubNodeId());
+    j += ",\"requireLogin\":"    + String(cfg.requireLogin ? "true" : "false");
+    j += ",\"isMobile\":"        + String(isMobile ? "true" : "false");
+    j += ",\"adminMobileOnly\":" + String(ADMIN_MOBILE_ONLY ? "true" : "false");
+    j += "}";
+    return j;
   }
-  j += "]";
 
-  j += ",\"nodes\":[";
-  for (uint8_t i = 0; i < nodeCount; i++) {
-    const NodeRecord &n = nodesSnap[i];
-    if (i) j += ",";
-    uint32_t ageMs = now - n.lastSeenMs;
-    bool directNow = (n.directSeenMs > 0) && ((now - n.directSeenMs) < NODE_OFFLINE_MS);
-    const char *stStr = (ageMs < NODE_DEGRADED_MS) ? "online"
-                      : (ageMs < NODE_OFFLINE_MS)  ? "degraded" : "offline";
+  /* --- /api/register (crear cuenta: carnet + nombre + contrasena) ---- */
+  if (path == "/api/register") {
+    String carnet, name, pass;
+    getFormParam(body, "carnet", carnet);
+    getFormParam(body, "name",   name);
+    getFormParam(body, "p",      pass);
+    carnet.trim(); name.trim();
 
+    if (carnet.length() < 3 || carnet.length() >= CARNET_LEN ||
+        name.length() < 2   || name.length() >= NODE_NAME_LEN ||
+        pass.length() < 4) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"Ingresa carnet (3-13 chars), nombre (2-15 chars) y clave (min 4).\"}";
+    }
+    if (carnet.equalsIgnoreCase(DEFAULT_ADMIN_USER) || carnet.equalsIgnoreCase(DEFAULT_VIEWER_USER)) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"Ese identificador esta reservado por el sistema.\"}";
+    }
+
+    uint32_t ph = storageHashPass(pass.c_str());
+    if (!storageUpsertUser(carnet.c_str(), name.c_str(), ph, false)) {
+      code = 409;
+      return "{\"ok\":false,\"error\":\"Ese numero de carnet ya esta registrado. Inicia sesion con tu clave.\"}";
+    }
+
+    // Replicar cuenta nueva a toda la malla y al Nodo Servidor MicroSD
+    meshBroadcastUser(carnet.c_str(), name.c_str(), ph);
+
+    String newTok = createSession(carnet.c_str(), name.c_str(), ROLE_USER, !isMobile);
+    String j = "{\"ok\":true,\"token\":\""; j += newTok;
+    j += "\",\"role\":\"user\",\"carnet\":"; appendJsonEscaped(j, carnet.c_str());
+    j += ",\"name\":"; appendJsonEscaped(j, name.c_str());
+    j += ",\"desktopMonitor\":"; j += (!isMobile ? "true" : "false");
+    j += ",\"nodeId\":" + String(meshMyId()) + "}";
+    return j;
+  }
+
+  /* --- /api/login (Admin/Landivar2026 | Carnet+Clave | usuario) ------ */
+  if (path == "/api/login") {
+    String u, p, optName;
+    getFormParam(body, "u", u);
+    getFormParam(body, "p", p);
+    getFormParam(body, "name", optName);
+    u.trim(); optName.trim();
+
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+
+    // 1. Modo Administrador (Admin / Landivar2026)
+    if (u.equalsIgnoreCase(DEFAULT_ADMIN_USER)) {
+      if (!p.equals(cfg.adminPass)) {
+        code = 401;
+        return "{\"ok\":false,\"error\":\"Contrasena de Administrador incorrecta.\"}";
+      }
+#if ADMIN_MOBILE_ONLY
+      if (!isMobile) {
+        code = 403;
+        return "{\"ok\":false,\"error\":\"Modo Administrador reservado al telefono en Fase I. En computadora ingresa como 'usuario' o con tu carnet.\"}";
+      }
+#endif
+      String newTok = createSession("Admin", "Admin", ROLE_ADMIN, false);
+      String j = "{\"ok\":true,\"token\":\""; j += newTok;
+      j += "\",\"role\":\"admin\",\"carnet\":\"Admin\",\"name\":\"Admin\",\"desktopMonitor\":false,\"nodeId\":";
+      j += String(meshMyId()) + "}";
+      return j;
+    }
+
+    // 2. Acceso Monitor Viewer (usuario / Landivar2026)
+    if (u.equalsIgnoreCase(DEFAULT_VIEWER_USER)) {
+      if (!p.equals(cfg.viewerPass)) {
+        code = 401;
+        return "{\"ok\":false,\"error\":\"Contrasena de usuario incorrecta.\"}";
+      }
+      String newTok = createSession("viewer", "Monitor", ROLE_VIEWER, !isMobile);
+      String j = "{\"ok\":true,\"token\":\""; j += newTok;
+      j += "\",\"role\":\"viewer\",\"carnet\":\"viewer\",\"name\":\"Monitor\",\"desktopMonitor\":";
+      j += (!isMobile ? "true" : "false");
+      j += ",\"nodeId\":" + String(meshMyId()) + "}";
+      return j;
+    }
+
+    // 3. Cuenta de Estudiante (Carnet + Contrasena, o auto-registro si envio nombre + clave)
+    UserAccount ua;
+    if (storageAuthUser(u.c_str(), p.c_str(), ua)) {
+      if (optName.length() >= 2 && optName.length() < NODE_NAME_LEN && !optName.equals(ua.name)) {
+        storageUpsertUser(ua.carnet, optName.c_str(), ua.passHash, true);
+        meshBroadcastUser(ua.carnet, optName.c_str(), ua.passHash);
+        strncpy(ua.name, optName.c_str(), NODE_NAME_LEN - 1);
+      }
+      String newTok = createSession(ua.carnet, ua.name, ROLE_USER, !isMobile);
+      String j = "{\"ok\":true,\"token\":\""; j += newTok;
+      j += "\",\"role\":\"user\",\"carnet\":"; appendJsonEscaped(j, ua.carnet);
+      j += ",\"name\":"; appendJsonEscaped(j, ua.name);
+      j += ",\"desktopMonitor\":"; j += (!isMobile ? "true" : "false");
+      j += ",\"nodeId\":" + String(meshMyId()) + "}";
+      return j;
+    }
+
+    // Si el carnet no existe aun pero el usuario lleno Carnet + Nombre + Clave -> avisar claro
+    UserAccount existsCheck;
+    if (storageFindUser(u.c_str(), existsCheck)) {
+      code = 401;
+      return "{\"ok\":false,\"error\":\"Contrasena incorrecta para ese carnet.\"}";
+    }
+    code = 401;
+    return "{\"ok\":false,\"error\":\"Carnet no registrado. Usa la pestana 'Crear Cuenta' para registrarte.\"}";
+  }
+
+  /* --- /api/logout --------------------------------------------------- */
+  if (path == "/api/logout") {
+    SessionSlot *s = findSession(tok);
+    if (s) s->active = false;
+    return "{\"ok\":true}";
+  }
+
+  /* --- Verificacion de sesion para el resto de endpoints ------------- */
+  SessionSlot *sess = findSession(tok);
+  AuthRole role = sess ? sess->role : ROLE_NONE;
+  if (role == ROLE_NONE) {
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+    if (!cfg.requireLogin) role = ROLE_VIEWER;
+  }
+  if (role == ROLE_NONE) {
+    code = 401;
+    return "{\"error\":\"Autenticacion requerida\"}";
+  }
+
+  const char *myCarnet = sess ? sess->carnet      : "viewer";
+  const char *myDisp   = sess ? sess->displayName : "Monitor";
+
+  /* --- /api/state ---------------------------------------------------- */
+  if (path == "/api/state") {
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+    MeshStats st;
+    meshGetStats(st);
+
+    TelemetryPayload localTel = {};
+    int16_t localHist[NODE_HIST_LEN] = {0};
+    uint8_t localHistCnt = 0;
+    meshGetLocalTelemetry(localTel, localHist, &localHistCnt);
+
+    char myMac[20];
+    meshGetMacStr(myMac, sizeof(myMac));
+
+    static NodeRecord nodesSnap[MAX_MESH_NODES];
+    uint8_t nodeCount = meshSnapshotNodes(nodesSnap, MAX_MESH_NODES);
+
+    static ChatEntry chatSnap[CHAT_HISTORY];
+    uint8_t chatCnt = chatSnapshot(chatSnap, CHAT_HISTORY);
+
+    static PingResult pingSnap[MAX_MESH_NODES];
+    uint16_t lastPingId = 0;
+    uint8_t pingCnt = meshSnapshotPings(pingSnap, MAX_MESH_NODES, &lastPingId);
+
+    static UserAccount usersSnap[MAX_USERS_CACHE];
+    uint8_t userCnt = storageListUsers(usersSnap, MAX_USERS_CACHE);
+
+    uint32_t totalPhy = st.txOk + st.txFail;
+    float pdr = (totalPhy > 0) ? (100.0f * st.txOk / totalPhy) : 100.0f;
+    uint32_t now = millis();
+
+    String j;
+    j.reserve(5400);
     j += "{";
-    j += "\"id\":"          + String(n.nodeId);
-    j += ",\"name\":";      appendJsonEscaped(j, n.name);
-    j += ",\"st\":\"";      j += stStr; j += "\"";
-    j += ",\"age\":"        + String(ageMs / 1000UL);
-    j += ",\"rssi\":"       + String((int)(directNow ? n.directRssi : n.rssi));
-    j += ",\"hops\":"       + String(directNow ? 0 : n.hops);
-    j += ",\"via\":"        + String(n.viaNodeId);
-    j += ",\"direct\":"     + String(directNow ? "true" : "false");
-    j += ",\"nbrs\":"       + String(n.neighborCount);
-    j += ",\"pdr\":"        + String(n.txPdr_x10 / 10.0f, 1);
-    j += ",\"up\":"         + String(n.uptime_s);
-    j += ",\"vbat\":"       + String((uint32_t)n.vbat_x50 * 50);
-    j += ",\"policy\":"     + String(n.policyFlags);
-    j += ",\"i2cMask\":"    + String(n.i2cMask);
-    j += ",\"schedStart\":" + String(n.schedStartMin);
-    j += ",\"schedEnd\":"   + String(n.schedEndMin);
-    j += ",\"schedActive\":" + String(n.scheduleActive ? "true" : "false");
-    j += ",\"hasRtc\":"     + String(n.hasRtc ? "true" : "false");
-    j += ",\"hasTel\":"     + String(n.hasTelemetry ? "true" : "false");
-    j += ",\"links\":[";
-    bool firstL = true;
-    for (uint8_t k = 0; k < TOPO_MAX_LINKS; k++) {
-      if (n.linkIds[k] == 0) continue;
-      if (!firstL) j += ",";
-      j += "{\"to\":" + String(n.linkIds[k]) + ",\"r\":" + String((int)n.linkRssi[k]) + "}";
-      firstL = false;
+    j += "\"id\":"            + String(meshMyId());
+    j += ",\"name\":";        appendJsonEscaped(j, cfg.nodeName);
+    j += ",\"mac\":";         appendJsonEscaped(j, myMac);
+    j += ",\"role\":\"";      j += (role == ROLE_ADMIN ? "admin" : role == ROLE_USER ? "user" : "viewer"); j += "\"";
+    j += ",\"me\":{\"carnet\":"; appendJsonEscaped(j, myCarnet);
+    j += ",\"name\":";           appendJsonEscaped(j, myDisp);
+    j += "}";
+    j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
+    j += ",\"radio\":";       appendJsonEscaped(j, transportName());
+    j += ",\"ch\":"           + String(transportChannel());
+    j += ",\"bleOn\":"        + String(ENABLE_BLE_BRIDGE ? "true" : "false");
+    j += ",\"bleConn\":"      + String(bleBridgeConnected() ? "true" : "false");
+    j += ",\"up\":"           + String(now / 1000UL);
+    j += ",\"heap\":"         + String(ESP.getFreeHeap());
+    j += ",\"freeFs\":"       + String(storageFreeBytes());
+    j += ",\"pending\":"      + String(storagePending());
+    j += ",\"sim\":"          + String(sensorsGetSimMode() ? "true" : "false");
+    j += ",\"policy\":"       + String(cfg.policyFlags);
+    j += ",\"schedStart\":"   + String(cfg.schedStartMin);
+    j += ",\"schedEnd\":"     + String(cfg.schedEndMin);
+    j += ",\"schedActive\":"  + String(meshIsScheduleActive() ? "true" : "false");
+    j += ",\"hasTime\":"      + String(meshHasValidTime() ? "true" : "false");
+    j += ",\"epoch\":"        + String(meshNowEpoch());
+    j += ",\"tz\":"           + String(meshTzOffsetMin());
+    j += ",\"i2cMask\":"      + String(i2cPlugPlayDetectedMask());
+    j += ",\"latestUid\":"    + String(chatLatestUid());
+
+    // Estado del Nodo Servidor MicroSD 32 GB
+    j += ",\"sdHub\":{";
+    j += "\"localSd\":"   + String(storageHasSd() ? "true" : "false");
+    j += ",\"hubId\":"    + String(meshSdHubNodeId());
+    j += ",\"totalMB\":"  + String(storageSdTotalMB());
+    j += ",\"usedMB\":"   + String(storageSdUsedMB());
+    j += ",\"savedMsgs\":" + String(storageSavedMsgCount());
+    j += ",\"users\":"    + String(userCnt);
+    j += "}";
+
+    j += ",\"qos\":{";
+    j += "\"pdr\":"       + String(pdr, 1);
+    j += ",\"txOk\":"     + String(st.txOk);
+    j += ",\"txFail\":"   + String(st.txFail);
+    j += ",\"txCrit\":"   + String(st.txByQos[QOS_CRITICAL]);
+    j += ",\"txHigh\":"   + String(st.txByQos[QOS_HIGH]);
+    j += ",\"txNorm\":"   + String(st.txByQos[QOS_NORMAL]);
+    j += ",\"rxCrit\":"   + String(st.rxByQos[QOS_CRITICAL]);
+    j += ",\"rxHigh\":"   + String(st.rxByQos[QOS_HIGH]);
+    j += ",\"rxNorm\":"   + String(st.rxByQos[QOS_NORMAL]);
+    j += ",\"relayed\":"  + String(st.relayed);
+    j += ",\"dups\":"     + String(st.dupDropped);
+    j += ",\"ackTx\":"    + String(st.acksSent);
+    j += ",\"ackRx\":"    + String(st.acksReceived);
+    j += ",\"retries\":"  + String(st.retries);
+    j += ",\"buf\":"      + String(st.buffered);
+    j += ",\"rep\":"      + String(st.replayed);
+    j += ",\"direct\":"   + String(st.directNeighbors);
+    j += ",\"total\":"    + String(st.totalNodes);
+    j += ",\"avgRssi\":"  + String((int)st.avgRssi);
+    j += "}";
+
+    j += ",\"local\":";
+    appendTelJson(j, localTel);
+    j += ",\"localHist\":[";
+    for (uint8_t i = 0; i < localHistCnt; i++) {
+      if (i) j += ",";
+      j += String(localHist[i] / 100.0f, 1);
     }
     j += "]";
-    j += ",\"tel\":";
-    appendTelJson(j, n.tel);
+
+    j += ",\"nodes\":[";
+    for (uint8_t i = 0; i < nodeCount; i++) {
+      const NodeRecord &n = nodesSnap[i];
+      if (i) j += ",";
+      uint32_t ageMs = now - n.lastSeenMs;
+      bool directNow = (n.directSeenMs > 0) && ((now - n.directSeenMs) < NODE_OFFLINE_MS);
+      const char *stStr = (ageMs < NODE_DEGRADED_MS) ? "online"
+                        : (ageMs < NODE_OFFLINE_MS)  ? "degraded" : "offline";
+      j += "{";
+      j += "\"id\":"           + String(n.nodeId);
+      j += ",\"name\":";       appendJsonEscaped(j, n.name);
+      j += ",\"st\":\"";       j += stStr; j += "\"";
+      j += ",\"age\":"         + String(ageMs / 1000UL);
+      j += ",\"rssi\":"        + String((int)(directNow ? n.directRssi : n.rssi));
+      j += ",\"hops\":"        + String(directNow ? 0 : n.hops);
+      j += ",\"via\":"         + String(n.viaNodeId);
+      j += ",\"direct\":"      + String(directNow ? "true" : "false");
+      j += ",\"nbrs\":"        + String(n.neighborCount);
+      j += ",\"pdr\":"         + String(n.txPdr_x10 / 10.0f, 1);
+      j += ",\"up\":"          + String(n.uptime_s);
+      j += ",\"vbat\":"        + String((uint32_t)n.vbat_x50 * 50);
+      j += ",\"policy\":"      + String(n.policyFlags);
+      j += ",\"i2cMask\":"     + String(n.i2cMask);
+      j += ",\"schedStart\":"  + String(n.schedStartMin);
+      j += ",\"schedEnd\":"    + String(n.schedEndMin);
+      j += ",\"schedActive\":" + String(n.scheduleActive ? "true" : "false");
+      j += ",\"hasRtc\":"      + String(n.hasRtc ? "true" : "false");
+      j += ",\"hasSd\":"       + String(n.hasSdHub ? "true" : "false");
+      j += ",\"links\":[";
+      bool firstL = true;
+      for (uint8_t k = 0; k < TOPO_MAX_LINKS; k++) {
+        if (n.linkIds[k] == 0) continue;
+        if (!firstL) j += ",";
+        j += "{\"to\":" + String(n.linkIds[k]) + ",\"r\":" + String((int)n.linkRssi[k]) + "}";
+        firstL = false;
+      }
+      j += "]";
+      j += ",\"tel\":";
+      appendTelJson(j, n.tel);
+      j += ",\"hist\":[";
+      for (uint8_t k = 0; k < n.histCount; k++) {
+        if (k) j += ",";
+        j += String(n.histTemp[k] / 100.0f, 1);
+      }
+      j += "]";
+      j += "}";
+    }
+    j += "]";
+
+    // Directorio de cuentas registradas (para Mensajes Privados DM)
+    j += ",\"users\":[";
+    for (uint8_t i = 0; i < userCnt; i++) {
+      if (i) j += ",";
+      j += "{\"carnet\":"; appendJsonEscaped(j, usersSnap[i].carnet);
+      j += ",\"name\":";   appendJsonEscaped(j, usersSnap[i].name);
+      j += "}";
+    }
+    j += "]";
+
+    j += ",\"pingId\":" + String(lastPingId);
+    j += ",\"pings\":[";
+    for (uint8_t i = 0; i < pingCnt; i++) {
+      if (i) j += ",";
+      j += "{\"id\":"   + String(pingSnap[i].nodeId);
+      j += ",\"name\":"; appendJsonEscaped(j, pingSnap[i].name);
+      j += ",\"rtt\":"  + String(pingSnap[i].rttMs);
+      j += ",\"hops\":" + String(pingSnap[i].hops);
+      j += ",\"rssi\":" + String((int)pingSnap[i].rssi) + "}";
+    }
+    j += "]";
+
+    // Mensajes filtrados por privacidad: Generales + solo DMs propios (o todos si eres Admin)
+    j += ",\"chat\":[";
+    bool firstC = true;
+    for (uint8_t i = 0; i < chatCnt; i++) {
+      const ChatEntry &c = chatSnap[i];
+      bool isDm = (c.toCarnet[0] != '\0');
+      if (isDm) {
+        bool involved = (strcasecmp(c.fromCarnet, myCarnet) == 0 ||
+                         strcasecmp(c.toCarnet,   myCarnet) == 0);
+        if (!involved) continue;
+      }
+      if (!firstC) j += ",";
+      firstC = false;
+      j += "{\"uid\":"    + String(c.uid);
+      j += ",\"from\":"   + String(c.from);
+      j += ",\"fc\":";    appendJsonEscaped(j, c.fromCarnet);
+      j += ",\"tc\":";    appendJsonEscaped(j, c.toCarnet);
+      j += ",\"name\":";  appendJsonEscaped(j, c.senderName);
+      j += ",\"age\":"    + String((now - c.rxMillis) / 1000UL);
+      j += ",\"hops\":"   + String(c.hops);
+      j += ",\"rssi\":"   + String((int)c.rssi);
+      j += ",\"sos\":"    + String(c.isSos ? "true" : "false");
+      j += ",\"sync\":"   + String(c.isSync ? "true" : "false");
+      j += ",\"st\":"     + String((uint8_t)c.state);
+      j += ",\"acks\":"   + String(c.ackCount);
+      j += ",\"t\":";     appendJsonEscaped(j, c.text);
+      j += "}";
+    }
+    j += "]";
+
+    j += "}";
+    return j;
+  }
+
+  /* --- /api/msg (Chat General o Mensaje Privado DM) ------------------ */
+  if (path == "/api/msg") {
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+    if (!(cfg.policyFlags & POL_CHAT_TX)) {
+      code = 403;
+      return "{\"error\":\"Este nodo esta en modo solo lectura (envio deshabilitado por el Administrador)\"}";
+    }
+    String txt, toCarnet, sosStr;
+    getFormParam(body, "t",   txt);
+    getFormParam(body, "to",  toCarnet);
+    getFormParam(body, "sos", sosStr);
+    txt.trim(); toCarnet.trim();
+    if (!txt.length()) { code = 400; return "{\"error\":\"Mensaje vacio\"}"; }
+
+    bool isSos = (sosStr == "1");
+    meshSendChat(myCarnet, toCarnet.c_str(), myDisp, txt.c_str(), isSos);
+    return "{\"ok\":true}";
+  }
+
+  /* --- /api/sync (sincronizar con Nodo Servidor MicroSD) ------------- */
+  if (path == "/api/sync") {
+    meshRequestHubSync();
+    return "{\"ok\":true}";
+  }
+
+  /* --- /api/ping ----------------------------------------------------- */
+  if (path == "/api/ping") {
+    uint16_t pid = meshTriggerPing();
+    return "{\"ok\":true,\"pingId\":" + String(pid) + "}";
+  }
+
+  /* --- /api/install/* ------------------------------------------------ */
+  if (path == "/api/install/start") {
+    meshInstallSetActive(true);
+    return "{\"ok\":true,\"active\":true}";
+  }
+  if (path == "/api/install/stop") {
+    meshInstallSetActive(false);
+    return "{\"ok\":true,\"active\":false}";
+  }
+  if (path == "/api/install") {
+    meshInstallTouch();
+    InstallReport r;
+    meshInstallGetReport(r);
+    String j;
+    j.reserve(384);
+    j += "{\"active\":";     j += (r.active ? "true" : "false");
+    j += ",\"samples\":"     + String(r.samples);
+    j += ",\"replies\":"     + String(r.replies);
+    j += ",\"pdrPct\":"      + String(r.pdrPct);
+    j += ",\"lastRssi\":"    + String((int)r.lastRssi);
+    j += ",\"avgRssi\":"     + String((int)r.avgRssi);
+    j += ",\"jitterDb\":"    + String(r.jitterDb);
+    j += ",\"avgRttMs\":"    + String(r.avgRttMs);
+    j += ",\"anchorId\":"    + String(r.anchorId);
+    j += ",\"anchorName\":"; appendJsonEscaped(j, r.anchorName);
+    j += ",\"anchorHops\":"  + String(r.anchorHops);
+    j += ",\"score\":"       + String(r.score);
+    j += ",\"verdict\":"     + String(r.verdict);
     j += ",\"hist\":[";
-    for (uint8_t k = 0; k < n.histCount; k++) {
-      if (k) j += ",";
-      j += String(n.histTemp[k] / 100.0f, 1);
+    for (uint8_t i = 0; i < r.histCount; i++) {
+      if (i) j += ",";
+      j += String((int)r.rssiHist[i]);
     }
-    j += "]";
-    j += "}";
-  }
-  j += "]";
-
-  j += ",\"pingId\":" + String(lastPingId);
-  j += ",\"pings\":[";
-  for (uint8_t i = 0; i < pingCnt; i++) {
-    if (i) j += ",";
-    j += "{\"id\":"   + String(pingSnap[i].nodeId);
-    j += ",\"name\":"; appendJsonEscaped(j, pingSnap[i].name);
-    j += ",\"rtt\":"  + String(pingSnap[i].rttMs);
-    j += ",\"hops\":" + String(pingSnap[i].hops);
-    j += ",\"rssi\":" + String((int)pingSnap[i].rssi) + "}";
-  }
-  j += "]";
-
-  j += ",\"chat\":[";
-  for (uint8_t i = 0; i < chatCnt; i++) {
-    const ChatEntry &c = chatSnap[i];
-    if (i) j += ",";
-    j += "{\"uid\":"  + String(c.uid);
-    j += ",\"from\":" + String(c.from);
-    j += ",\"name\":"; appendJsonEscaped(j, c.senderName);
-    j += ",\"age\":"  + String((now - c.rxMillis) / 1000UL);
-    j += ",\"hops\":" + String(c.hops);
-    j += ",\"rssi\":" + String((int)c.rssi);
-    j += ",\"sos\":"  + String(c.isSos ? "true" : "false");
-    j += ",\"st\":"   + String((uint8_t)c.state);
-    j += ",\"acks\":" + String(c.ackCount);
-    j += ",\"t\":";   appendJsonEscaped(j, c.text);
-    j += "}";
-  }
-  j += "]";
-
-  j += "}";
-  sendJson(200, j);
-}
-
-/* --- POST /api/msg --------------------------------------------------- */
-static void handleMsg() {
-  if (!requireRole(ROLE_VIEWER)) return;
-
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-  if (!(cfg.policyFlags & POL_CHAT_TX)) {
-    sendJson(403, "{\"error\":\"Este nodo esta en modo solo lectura (envio deshabilitado por el Administrador)\"}");
-    return;
+    j += "]}";
+    return j;
   }
 
-  String txt = server.hasArg("t") ? server.arg("t") : "";
-  txt.trim();
-  if (!txt.length()) {
-    sendJson(400, "{\"error\":\"Mensaje vacio\"}");
-    return;
+  /* --- /api/time ----------------------------------------------------- */
+  if (path == "/api/time") {
+    String epStr, tzStr;
+    if (!getFormParam(body, "epoch", epStr)) { code = 400; return "{\"error\":\"falta epoch\"}"; }
+    uint32_t ep = strtoul(epStr.c_str(), nullptr, 10);
+    int16_t  tz = getFormParam(body, "tz", tzStr) ? (int16_t)tzStr.toInt() : -360;
+    bool ok = meshSyncTime(ep, tz, true);
+    code = ok ? 200 : 400;
+    return ok ? "{\"ok\":true}" : "{\"error\":\"epoch invalido\"}";
   }
-  bool isSos = server.hasArg("sos") && server.arg("sos") == "1";
-  meshSendChat(txt.c_str(), isSos, MESH_DST_BROADCAST);
-  sendJson(200, "{\"ok\":true}");
-}
 
-/* --- POST /api/ping -------------------------------------------------- */
-static void handlePing() {
-  if (!requireRole(ROLE_VIEWER)) return;
-  uint16_t pid = meshTriggerPing();
-  sendJson(200, "{\"ok\":true,\"pingId\":" + String(pid) + "}");
-}
+  /* --- Endpoints exclusivos de MODO ADMINISTRADOR -------------------- */
+  if (path == "/api/admin/node") {
+    if (role < ROLE_ADMIN) { code = 403; return "{\"error\":\"Requiere Modo Administrador\"}"; }
+    String v;
+    uint8_t targetId = getFormParam(body, "targetId", v) ? (uint8_t)v.toInt() : 0;
 
-/* --- Modo Instalacion / Site-Survey RF en vivo ----------------------- */
-static void handleInstallStart() {
-  if (!requireRole(ROLE_VIEWER)) return;
-  meshInstallSetActive(true);
-  sendJson(200, "{\"ok\":true,\"active\":true}");
-}
+    AdminCmdPayload cmd = {};
+    cmd.adminSecret = MESH_ADMIN_SECRET;
 
-static void handleInstallStop() {
-  if (!requireRole(ROLE_VIEWER)) return;
-  meshInstallSetActive(false);
-  sendJson(200, "{\"ok\":true,\"active\":false}");
-}
-
-static void handleInstallGet() {
-  if (!requireRole(ROLE_VIEWER)) return;
-  meshInstallTouch();
-  InstallReport r;
-  meshInstallGetReport(r);
-
-  String j;
-  j.reserve(384);
-  j += "{\"active\":";     j += (r.active ? "true" : "false");
-  j += ",\"samples\":"     + String(r.samples);
-  j += ",\"replies\":"     + String(r.replies);
-  j += ",\"pdrPct\":"      + String(r.pdrPct);
-  j += ",\"lastRssi\":"    + String((int)r.lastRssi);
-  j += ",\"avgRssi\":"     + String((int)r.avgRssi);
-  j += ",\"jitterDb\":"    + String(r.jitterDb);
-  j += ",\"avgRttMs\":"    + String(r.avgRttMs);
-  j += ",\"anchorId\":"    + String(r.anchorId);
-  j += ",\"anchorName\":"; appendJsonEscaped(j, r.anchorName);
-  j += ",\"anchorHops\":"  + String(r.anchorHops);
-  j += ",\"score\":"       + String(r.score);
-  j += ",\"verdict\":"     + String(r.verdict);
-  j += ",\"hist\":[";
-  for (uint8_t i = 0; i < r.histCount; i++) {
-    if (i) j += ",";
-    j += String((int)r.rssiHist[i]);
-  }
-  j += "]}";
-  sendJson(200, j);
-}
-
-/* --- POST /api/time (sincroniza hora de la App a toda la malla) ------ */
-static void handleTime() {
-  if (!requireRole(ROLE_VIEWER)) return;
-  if (!server.hasArg("epoch")) {
-    sendJson(400, "{\"error\":\"falta epoch\"}");
-    return;
-  }
-  uint32_t ep = strtoul(server.arg("epoch").c_str(), nullptr, 10);
-  int16_t  tz = server.hasArg("tz") ? (int16_t)server.arg("tz").toInt() : -360;
-  bool ok = meshSyncTime(ep, tz, true);
-  sendJson(ok ? 200 : 400, ok ? "{\"ok\":true}" : "{\"error\":\"epoch invalido\"}");
-}
-
-/* --- POST /api/admin/node (MODO ADMINISTRADOR: controla cualquier nodo) */
-static void handleAdminNode() {
-  if (!requireRole(ROLE_ADMIN)) return;
-
-  uint8_t targetId = server.hasArg("targetId") ? (uint8_t)server.arg("targetId").toInt() : 0;
-
-  AdminCmdPayload cmd = {};
-  cmd.adminSecret = MESH_ADMIN_SECRET;
-
-  if (server.hasArg("newId")) {
-    int nid = server.arg("newId").toInt();
-    if (nid >= 1 && nid <= 250) {
-      cmd.cmdMask  |= ACMD_SET_ID;
-      cmd.newNodeId = (uint8_t)nid;
+    if (getFormParam(body, "newId", v)) {
+      int nid = v.toInt();
+      if (nid >= 1 && nid <= 250) { cmd.cmdMask |= ACMD_SET_ID; cmd.newNodeId = (uint8_t)nid; }
     }
-  }
-  if (server.hasArg("name")) {
-    String nm = server.arg("name");
-    nm.trim();
-    if (nm.length() > 0) {
-      cmd.cmdMask |= ACMD_SET_NAME;
-      strncpy(cmd.newName, nm.c_str(), NODE_NAME_LEN - 1);
+    if (getFormParam(body, "name", v)) {
+      v.trim();
+      if (v.length() > 0) { cmd.cmdMask |= ACMD_SET_NAME; strncpy(cmd.newName, v.c_str(), NODE_NAME_LEN - 1); }
     }
-  }
-  if (server.hasArg("policy")) {
-    cmd.cmdMask    |= ACMD_SET_POLICY;
-    cmd.policyFlags = (uint8_t)server.arg("policy").toInt();
-  }
-  if (server.hasArg("schedStart") && server.hasArg("schedEnd")) {
-    int s = server.arg("schedStart").toInt();
-    int e = server.arg("schedEnd").toInt();
-    if (s >= 0 && s < 1440 && e >= 0 && e < 1440) {
-      cmd.cmdMask      |= ACMD_SET_SCHEDULE;
-      cmd.schedStartMin = (uint16_t)s;
-      cmd.schedEndMin   = (uint16_t)e;
+    if (getFormParam(body, "policy", v)) {
+      cmd.cmdMask |= ACMD_SET_POLICY; cmd.policyFlags = (uint8_t)v.toInt();
     }
-  }
-  if (server.hasArg("reboot") && server.arg("reboot") == "1") {
-    cmd.cmdMask |= ACMD_REBOOT;
+    String s1, s2;
+    if (getFormParam(body, "schedStart", s1) && getFormParam(body, "schedEnd", s2)) {
+      int a = s1.toInt(), b = s2.toInt();
+      if (a >= 0 && a < 1440 && b >= 0 && b < 1440) {
+        cmd.cmdMask |= ACMD_SET_SCHEDULE; cmd.schedStartMin = (uint16_t)a; cmd.schedEndMin = (uint16_t)b;
+      }
+    }
+    if (getFormParam(body, "reboot", v) && v == "1") cmd.cmdMask |= ACMD_REBOOT;
+
+    if (cmd.cmdMask == 0) { code = 400; return "{\"error\":\"Sin cambios especificados\"}"; }
+    bool ok = meshSendAdminCmd(targetId, cmd);
+    code = ok ? 200 : 500;
+    return ok ? "{\"ok\":true,\"queued\":true}" : "{\"error\":\"Cola llena\"}";
   }
 
-  if (cmd.cmdMask == 0) {
-    sendJson(400, "{\"error\":\"Sin cambios especificados\"}");
-    return;
+  if (path == "/api/admin/auth") {
+    if (role < ROLE_ADMIN) { code = 403; return "{\"error\":\"Requiere Modo Administrador\"}"; }
+    NodeConfig cfg;
+    meshGetConfig(cfg);
+    String ap, vp, req;
+    getFormParam(body, "adminPass",    ap);
+    getFormParam(body, "viewerPass",   vp);
+    bool rLog = getFormParam(body, "requireLogin", req) ? (req == "1") : cfg.requireLogin;
+    meshUpdateAuthConfig(ap.length() >= 4 ? ap.c_str() : nullptr,
+                         vp.length() >= 4 ? vp.c_str() : nullptr,
+                         rLog);
+    return "{\"ok\":true}";
   }
 
-  bool ok = meshSendAdminCmd(targetId, cmd);
-  sendJson(ok ? 200 : 500, ok ? "{\"ok\":true,\"queued\":true}" : "{\"error\":\"Cola llena\"}");
+  code = 404;
+  return "{\"error\":\"Endpoint no encontrado\"}";
 }
 
-/* --- POST /api/admin/auth (credenciales y acceso obligatorio) -------- */
-static void handleAdminAuth() {
-  if (!requireRole(ROLE_ADMIN)) return;
-
-  NodeConfig cfg;
-  meshGetConfig(cfg);
-
-  String ap  = server.hasArg("adminPass")    ? server.arg("adminPass")    : "";
-  String vp  = server.hasArg("viewerPass")   ? server.arg("viewerPass")   : "";
-  bool   req = server.hasArg("requireLogin") ? (server.arg("requireLogin") == "1") : cfg.requireLogin;
-
-  meshUpdateAuthConfig(ap.length() >= 4 ? ap.c_str() : nullptr,
-                       vp.length() >= 4 ? vp.c_str() : nullptr,
-                       req);
-  sendJson(200, "{\"ok\":true}");
+/* --- Entrada desde Bluetooth BLE (siempre movil/directo) ------------- */
+String webBleRpcDispatch(const String &path, const String &token,
+                         const String &body, int &outCode) {
+  return dispatchApi(path, token, body, true, outCode);
 }
 
-/* --- GET /api/csv ---------------------------------------------------- */
-static void handleCsv() {
-  if (!requireRole(ROLE_VIEWER)) return;
+/* --- Wrappers HTTP (Wi-Fi SoftAP) ------------------------------------ */
+static void handleRoot() {
   sendCorsHeaders();
-  if (!storageReadCsvToClient(&server)) {
-    sendJson(404, "{\"error\":\"Sin datos CSV todavia\"}");
-  }
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html; charset=utf-8",
+                reinterpret_cast<const char *>(APP_BUNDLE_GZ),
+                APP_BUNDLE_GZ_LEN);
+}
+
+static void handleIcon() {
+  server.sendHeader("Cache-Control", "public, max-age=86400");
+  server.send_P(200, "image/svg+xml", ICON_SVG);
+}
+
+static void handleCaptiveRedirect() {
+  server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
+  server.send(302, "text/plain", "");
+}
+
+static void handleApiRoute(const char *route) {
+  int code = 200;
+  String resp = dispatchApi(route, extractHttpToken(), httpBodyFromServer(),
+                            isHttpMobileClient(), code);
+  sendJson(code, resp);
+}
+
+static void handleCsv() {
+  SessionSlot *s = findSession(extractHttpToken());
+  NodeConfig cfg; meshGetConfig(cfg);
+  if (!s && cfg.requireLogin) { sendJson(401, "{\"error\":\"Autenticacion requerida\"}"); return; }
+  sendCorsHeaders();
+  if (!storageReadCsvToClient(&server)) sendJson(404, "{\"error\":\"Sin datos CSV todavia\"}");
 }
 
 /* ------------------------------------------------------------------ */
@@ -624,7 +788,6 @@ void webBegin() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(ssid.c_str(), AP_PASSWORD, MESH_WIFI_CHANNEL);
 
-  // Recoger headers de autenticacion + User-Agent (distingue movil vs PC)
   const char *hdrKeys[] = {"X-Auth-Token", "Authorization", "User-Agent"};
   server.collectHeaders(hdrKeys, 3);
 
@@ -636,41 +799,38 @@ void webBegin() {
   server.on("/index.html",        HTTP_GET,  handleRoot);
   server.on("/monitor",           HTTP_GET,  handleRoot);
   server.on("/icon.svg",          HTTP_GET,  handleIcon);
-  server.on("/api/info",          HTTP_GET,  handleInfo);
-  server.on("/api/login",         HTTP_POST, handleLogin);
-  server.on("/api/logout",        HTTP_POST, handleLogout);
-  server.on("/api/state",         HTTP_GET,  handleState);
-  server.on("/api/msg",           HTTP_POST, handleMsg);
-  server.on("/api/ping",          HTTP_POST, handlePing);
-  server.on("/api/install/start", HTTP_POST, handleInstallStart);
-  server.on("/api/install/stop",  HTTP_POST, handleInstallStop);
-  server.on("/api/install",       HTTP_GET,  handleInstallGet);
-  server.on("/api/time",          HTTP_POST, handleTime);
+  server.on("/api/info",          HTTP_GET,  []() { handleApiRoute("/api/info"); });
+  server.on("/api/register",      HTTP_POST, []() { handleApiRoute("/api/register"); });
+  server.on("/api/login",         HTTP_POST, []() { handleApiRoute("/api/login"); });
+  server.on("/api/logout",        HTTP_POST, []() { handleApiRoute("/api/logout"); });
+  server.on("/api/state",         HTTP_GET,  []() { handleApiRoute("/api/state"); });
+  server.on("/api/msg",           HTTP_POST, []() { handleApiRoute("/api/msg"); });
+  server.on("/api/sync",          HTTP_POST, []() { handleApiRoute("/api/sync"); });
+  server.on("/api/ping",          HTTP_POST, []() { handleApiRoute("/api/ping"); });
+  server.on("/api/install/start", HTTP_POST, []() { handleApiRoute("/api/install/start"); });
+  server.on("/api/install/stop",  HTTP_POST, []() { handleApiRoute("/api/install/stop"); });
+  server.on("/api/install",       HTTP_GET,  []() { handleApiRoute("/api/install"); });
+  server.on("/api/time",          HTTP_POST, []() { handleApiRoute("/api/time"); });
+  server.on("/api/admin/node",    HTTP_POST, []() { handleApiRoute("/api/admin/node"); });
+  server.on("/api/admin/auth",    HTTP_POST, []() { handleApiRoute("/api/admin/auth"); });
   server.on("/api/csv",           HTTP_GET,  handleCsv);
-  server.on("/api/admin/node",    HTTP_POST, handleAdminNode);
-  server.on("/api/admin/auth",    HTTP_POST, handleAdminAuth);
 
-  // Portal Cautivo para iPhone (iOS) y Android — sin internet!
   server.on("/generate_204",        handleCaptiveRedirect);
   server.on("/hotspot-detect.html", handleCaptiveRedirect);
   server.on("/fwlink",              handleCaptiveRedirect);
 
   server.onNotFound([]() {
     if (server.method() == HTTP_OPTIONS) { handleOptions(); return; }
-    if (server.uri().startsWith("/api/")) {
-      sendJson(404, "{\"error\":\"Endpoint no encontrado\"}");
-    } else {
-      handleCaptiveRedirect();
-    }
+    if (server.uri().startsWith("/api/")) sendJson(404, "{\"error\":\"Endpoint no encontrado\"}");
+    else handleCaptiveRedirect();
   });
 
   server.begin();
   Serial.printf("[API] SoftAP \"%s\" (pass: %s) | Canal %u -> http://%s/\n",
                 ssid.c_str(), AP_PASSWORD, MESH_WIFI_CHANNEL,
                 WiFi.softAPIP().toString().c_str());
-  Serial.printf("[API] Login inicial -> Admin: %s/%s | Usuario: %s/%s\n",
-                DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS,
-                DEFAULT_VIEWER_USER, DEFAULT_VIEWER_PASS);
+  Serial.printf("[API] Admin: %s / %s | Estudiantes: registro por Carnet + Nombre\n",
+                DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS);
 }
 
 void webHandle() {

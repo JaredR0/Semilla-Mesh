@@ -1,22 +1,56 @@
 /* =====================================================================
- *  storage.h  —  LittleFS (Thread-Safe) + Configuracion NVS completa
+ *  storage.h  —  LittleFS + MicroSD 32GB (Servidor de Respaldo) + NVS
+ *
+ *  Si este nodo tiene un modulo lector MicroSD conectado al bus SPI
+ *  (SCK=12, MISO=13, MOSI=11, CS=10 en ESP32-S3), se autodetecta y
+ *  opera como "Nodo Servidor / Hub de Respaldo":
+ *    - Guarda todas las cuentas (carnet + nombre + passHash)
+ *    - Guarda todo el historial de mensajes globales y privados (DM)
+ *    - Guarda telemetria masiva en /semilla/telemetry.csv
+ *    - Sincroniza automaticamente a cualquier nodo que se caiga y regrese
  * ===================================================================== */
 #pragma once
 #include <Arduino.h>
 #include "packet.h"
 
 typedef struct {
-  uint8_t  nodeIdOverride;      // 0 = usar MAC/config.h, 1..250 = asignado por Admin
+  uint8_t  nodeIdOverride;
   char     nodeName[NODE_NAME_LEN];
-  uint8_t  policyFlags;         // POL_*
-  uint16_t schedStartMin;       // 0..1439 (ej. 07:00 = 420)
-  uint16_t schedEndMin;         // 0..1439 (ej. 19:00 = 1140)
+  uint8_t  policyFlags;
+  uint16_t schedStartMin;
+  uint16_t schedEndMin;
   char     adminPass[24];
   char     viewerPass[24];
   bool     requireLogin;
 } NodeConfig;
 
+typedef struct __attribute__((packed)) {
+  char     carnet[CARNET_LEN];
+  char     name[NODE_NAME_LEN];
+  uint32_t passHash;
+  uint8_t  active;
+  uint8_t  reserved;
+} UserAccount;
+
+typedef struct __attribute__((packed)) {
+  uint8_t  originId;
+  uint16_t bootId;
+  uint16_t msgId;
+  uint32_t epoch;                    // 0 si no habia reloj sincronizado
+  char     fromCarnet[CARNET_LEN];
+  char     toCarnet[CARNET_LEN];     // "" = chat general, "<carnet>" = DM privado
+  char     senderName[NODE_NAME_LEN];
+  char     text[CHAT_TEXT_LEN];
+  uint8_t  isSos;
+  uint8_t  reserved;
+} SavedMessage;
+
 bool     storageBegin();
+
+// Estado de la MicroSD 32 GB (Nodo Servidor)
+bool     storageHasSd();
+uint32_t storageSdTotalMB();
+uint32_t storageSdUsedMB();
 
 // Store-and-forward + CSV
 bool     storageBuffer(const StorageRecord &rec);
@@ -26,6 +60,19 @@ void     storageLogCsv(const StorageRecord &rec);
 bool     storageReadCsvToClient(void *webServerPtr);
 uint32_t storageFreeBytes();
 
-// Configuracion persistente en NVS (Preferences)
+// Base de datos de cuentas de usuario (Carnet + Nombre + Clave)
+uint32_t storageHashPass(const char *pass);
+bool     storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, bool allowOverwrite);
+bool     storageAuthUser(const char *carnet, const char *pass, UserAccount &outUser);
+bool     storageFindUser(const char *carnet, UserAccount &outUser);
+uint8_t  storageListUsers(UserAccount *outArr, uint8_t maxCount);
+uint8_t  storageUserCount();
+
+// Respaldo persistente de mensajes (Globales y Privados DM)
+void     storageAppendMessage(const SavedMessage &m);
+uint16_t storageSavedMsgCount();
+uint8_t  storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount);
+
+// Configuracion NVS
 void     storageLoadConfig(NodeConfig &cfg, const char *fallbackName);
 void     storageSaveConfig(const NodeConfig &cfg);

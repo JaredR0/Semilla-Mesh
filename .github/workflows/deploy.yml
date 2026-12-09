@@ -31,7 +31,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   build-apk:
-    name: Build Android APK (Capacitor + Auto-WiFi)
+    name: Build Android APK (Capacitor + BLE + Auto-WiFi)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,13 +52,14 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Inject SemillaWifi Auto-Connect Plugin & Manifest Permissions
+      - name: Inject Semilla BLE + WiFi Plugins & Permissions
         working-directory: Semilla_App
         run: |
           PKG_DIR="android/app/src/main/java/gt/edu/url/semilla"
           mkdir -p "$PKG_DIR"
           cp android-plugin/SemillaWifiPlugin.java "$PKG_DIR/SemillaWifiPlugin.java"
-          cp android-plugin/MainActivity.java "$PKG_DIR/MainActivity.java"
+          cp android-plugin/SemillaBlePlugin.java  "$PKG_DIR/SemillaBlePlugin.java"
+          cp android-plugin/MainActivity.java      "$PKG_DIR/MainActivity.java"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
           python3 -c '
@@ -69,7 +70,11 @@ jobs:
             "android.permission.CHANGE_NETWORK_STATE",
             "android.permission.ACCESS_WIFI_STATE",
             "android.permission.CHANGE_WIFI_STATE",
-            "android.permission.ACCESS_FINE_LOCATION"
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.BLUETOOTH",
+            "android.permission.BLUETOOTH_ADMIN",
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT"
           ]
           ins = "\n".join(f"    <uses-permission android:name=\"{x}\" />" for x in perms if x not in s)
           if ins:
@@ -87,13 +92,13 @@ jobs:
       - name: Publish Semilla-App.apk to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.3-latest
-          name: Semilla App v2.3 (Android APK + Auto-WiFi)
+          tag_name: v3.0-latest
+          name: Semilla App v3.0 (BLE + Servidor SD + Mensajes Privados)
           body: |
-            Instalador oficial de **Semilla Mesh v2.3** para Android.
-            - Auto-busqueda y conexion a redes `Semilla-*` (con aviso de pausa temporal de internet y enlace directo al Wi-Fi del ESP32 incluso con 4G/5G activo).
-            - En **iPhone (iOS)**: escanea el QR Wi-Fi de cualquier nodo `Semilla-X` o conectate a su Wi-Fi y abre `http://192.168.4.1` en Safari (100% sin internet).
-            - **Admin (solo telefono en Fase I):** `admin` / `semilla2026`
-            - **Usuario / Monitor PC:** `usuario` / `landivar2026`
+            Instalador oficial de **Semilla Mesh v3.0** para Android.
+            - **Conexión directa por Bluetooth BLE** sin desconectarte de tu Wi-Fi ni perder internet!
+            - **Cuentas por Carnet y Nombre** + **Mensajes Privados (DM)** respaldados en el Nodo Servidor MicroSD 32 GB.
+            - **Modo Administrador:** usuario `Admin` / contraseña `Landivar2026`.
+            - En **iPhone (iOS)**: abre `https://jaredr0.github.io/Semilla-Mesh/` en el navegador gratuito **Bluefy** para conectar por Bluetooth BLE sin cambiar Wi-Fi, o entra directo a `http://192.168.4.1` en Safari 100% sin internet.
           files: Semilla_App/Semilla-App.apk
           make_latest: true

@@ -1,56 +1,48 @@
 /* =====================================================================
- *  chat.h  —  Mensajeria de emergencia Thread-Safe con estados QoS
- *
- *  Mejoras respecto a Fase I:
- *    - Protegido con mutex FreeRTOS (cero race conditions)
- *    - Mensajes hasta 159 caracteres + bandera SOS (QOS_CRITICAL)
- *    - Deduplicacion por ventana circular (from, bootId, msgId):
- *      ya NO descarta mensajes cuando un nodo se reinicia
- *    - Seguimiento de estado QoS: Enviando / En malla / Entregado / Fallo
- *    - Campo dstId (0xFF = global) ya listo para chats privados futuros
- *    - Correlativo local uid para que el badge de no leidos nunca se trabe
+ *  chat.h  —  Mensajeria Global + Privada (DM) Thread-Safe + Respaldo SD
  * ===================================================================== */
 #pragma once
 #include <Arduino.h>
 #include "packet.h"
 
-#define CHAT_HISTORY     24
+#define CHAT_HISTORY     36
 
 enum MsgDeliveryState : uint8_t {
-  MSG_RECEIVED  = 0,   // recibido de otro nodo
-  MSG_SENDING   = 1,   // en cola / reintentando
-  MSG_IN_MESH   = 2,   // eco de vecino detectado (passive ACK)
-  MSG_DELIVERED = 3,   // ACK explicito recibido de al menos 1 nodo
-  MSG_FAILED    = 4    // agoto reintentos sin ningun vecino/ACK
+  MSG_RECEIVED  = 0,
+  MSG_SENDING   = 1,
+  MSG_IN_MESH   = 2,
+  MSG_DELIVERED = 3,
+  MSG_FAILED    = 4
 };
 
 typedef struct {
-  uint32_t         uid;                       // monotónico local (badge UI)
-  uint8_t          from;                      // originId
-  uint8_t          dstId;                     // 0xFF = todos (futuro: privado)
-  uint16_t         bootId;                    // sesion del remitente
-  uint16_t         msgId;                     // seq del mensaje
-  char             senderName[NODE_NAME_LEN]; // alias legible
-  char             text[CHAT_TEXT_LEN];       // contenido
-  uint32_t         rxMillis;                  // timestamp local
-  uint8_t          hops;                      // saltos recorridos
-  int8_t           rssi;                      // RSSI de llegada
-  bool             isSos;                     // alerta critica
-  MsgDeliveryState state;                     // estado QoS
-  uint8_t          ackCount;                  // nodos unicos que confirmaron
+  uint32_t         uid;
+  uint8_t          from;
+  uint16_t         bootId;
+  uint16_t         msgId;
+  char             fromCarnet[CARNET_LEN];
+  char             toCarnet[CARNET_LEN];     // "" = chat general | "<carnet>" = DM privado
+  char             senderName[NODE_NAME_LEN];
+  char             text[CHAT_TEXT_LEN];
+  uint32_t         rxMillis;
+  uint8_t          hops;
+  int8_t           rssi;
+  bool             isSos;
+  bool             isSync;
+  MsgDeliveryState state;
+  uint8_t          ackCount;
 } ChatEntry;
 
-void    chatBegin();
+void     chatBegin();
 
-// Agrega mensaje (propio o remoto). Devuelve false si ya fue visto.
-bool    chatAdd(uint8_t from, uint8_t dstId, uint16_t bootId, uint16_t msgId,
-                const char *senderName, const char *text, bool isSos,
-                uint8_t hops, int8_t rssi, MsgDeliveryState initState);
+bool     chatAdd(uint8_t from, uint16_t bootId, uint16_t msgId,
+                 const char *fromCarnet, const char *toCarnet,
+                 const char *senderName, const char *text,
+                 bool isSos, bool isSync, uint8_t hops, int8_t rssi,
+                 MsgDeliveryState initState, bool persistToDisk = true);
 
-// Actualiza el estado QoS de un mensaje propio (cuando llega ACK o eco)
-void    chatMarkState(uint8_t from, uint16_t bootId, uint16_t msgId,
-                      MsgDeliveryState newState, bool incrementAck);
+void     chatMarkState(uint8_t from, uint16_t bootId, uint16_t msgId,
+                       MsgDeliveryState newState, bool incrementAck);
 
-// Copia snapshot thread-safe del historial (0 = mas reciente)
-uint8_t chatSnapshot(ChatEntry *outArr, uint8_t maxCount);
+uint8_t  chatSnapshot(ChatEntry *outArr, uint8_t maxCount);
 uint32_t chatLatestUid();

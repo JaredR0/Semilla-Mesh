@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SemillaWifiPlugin.class);
+        registerPlugin(SemillaBlePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

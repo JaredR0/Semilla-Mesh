@@ -1,5 +1,5 @@
 /* =====================================================================
- *  storage.cpp  —  LittleFS Thread-Safe + NVS Preferences (Semilla v2.1)
+ *  storage.cpp  —  LittleFS + MicroSD 32GB (Servidor) + Usuarios/DM + NVS
  * ===================================================================== */
 #include "config.h"
 #include "storage.h"
@@ -7,15 +7,28 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <WebServer.h>
+#include <SPI.h>
+#include <SD.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
 static SemaphoreHandle_t muxFS   = nullptr;
 static bool              fsOk    = false;
+static bool              sdOk    = false;
 static uint32_t          headIdx = 0;
 static uint32_t          tailIdx = 0;
+static uint16_t          g_savedMsgCount = 0;
 
-static bool lockFS(TickType_t ticks = pdMS_TO_TICKS(250)) {
+static UserAccount       g_users[MAX_USERS_CACHE];
+static uint8_t           g_userCount = 0;
+
+#if CONFIG_IDF_TARGET_ESP32
+  static SPIClass spiSD(VSPI);
+#else
+  static SPIClass spiSD(FSPI);
+#endif
+
+static bool lockFS(TickType_t ticks = pdMS_TO_TICKS(300)) {
   if (!muxFS) return false;
   return xSemaphoreTake(muxFS, ticks) == pdTRUE;
 }
@@ -24,59 +37,164 @@ static void unlockFS() {
   if (muxFS) xSemaphoreGive(muxFS);
 }
 
+/* --- Hash FNV-1a 32-bit para contrasenas ----------------------------- */
+uint32_t storageHashPass(const char *pass) {
+  uint32_t h = 2166136261UL;
+  if (!pass) return h;
+  for (const uint8_t *p = (const uint8_t *)pass; *p; p++) {
+    h ^= *p;
+    h *= 16777619UL;
+  }
+  return h;
+}
+
 static void saveHeadUnlocked() {
   File f = LittleFS.open(HEAD_FILE, "w");
-  if (f) {
-    f.write((uint8_t *)&headIdx, sizeof(headIdx));
-    f.close();
-  }
+  if (f) { f.write((uint8_t *)&headIdx, sizeof(headIdx)); f.close(); }
 }
 
 static void loadHeadUnlocked() {
   File f = LittleFS.open(HEAD_FILE, "r");
-  if (f && f.size() == sizeof(headIdx)) {
-    f.read((uint8_t *)&headIdx, sizeof(headIdx));
-  }
+  if (f && f.size() == sizeof(headIdx)) f.read((uint8_t *)&headIdx, sizeof(headIdx));
   if (f) f.close();
+}
+
+static void loadUsersFromFsUnlocked(fs::FS &fs, const char *path) {
+  File f = fs.open(path, "r");
+  if (!f) return;
+  UserAccount u;
+  while (f.read((uint8_t *)&u, sizeof(u)) == sizeof(u)) {
+    if (!u.active || !u.carnet[0]) continue;
+    u.carnet[CARNET_LEN - 1] = '\0';
+    u.name[NODE_NAME_LEN - 1] = '\0';
+    bool found = false;
+    for (uint8_t i = 0; i < g_userCount; i++) {
+      if (strcasecmp(g_users[i].carnet, u.carnet) == 0) {
+        g_users[i] = u;
+        found = true;
+        break;
+      }
+    }
+    if (!found && g_userCount < MAX_USERS_CACHE) {
+      g_users[g_userCount++] = u;
+    }
+  }
+  f.close();
+}
+
+static void persistUsersUnlocked() {
+  if (fsOk) {
+    File f = LittleFS.open(USERS_FILE, "w");
+    if (f) {
+      for (uint8_t i = 0; i < g_userCount; i++) {
+        f.write((const uint8_t *)&g_users[i], sizeof(UserAccount));
+      }
+      f.close();
+    }
+  }
+  if (sdOk) {
+    if (!SD.exists(SD_DIR)) SD.mkdir(SD_DIR);
+    File f = SD.open(SD_USERS_FILE, FILE_WRITE);
+    if (f) {
+      for (uint8_t i = 0; i < g_userCount; i++) {
+        f.write((const uint8_t *)&g_users[i], sizeof(UserAccount));
+      }
+      f.close();
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
 bool storageBegin() {
   if (!muxFS) muxFS = xSemaphoreCreateMutex();
-  if (!lockFS(pdMS_TO_TICKS(1000))) return false;
+  if (!lockFS(pdMS_TO_TICKS(1500))) return false;
 
+  // 1. Montar LittleFS interno
   if (!LittleFS.begin(true)) {
     Serial.println("[FS] ERROR: no se pudo montar LittleFS");
     fsOk = false;
-    unlockFS();
-    return false;
+  } else {
+    fsOk = true;
   }
-  fsOk = true;
 
 #if FORMAT_ON_BOOT
-  LittleFS.remove(BUFFER_FILE);
-  LittleFS.remove(HEAD_FILE);
-  LittleFS.remove(LOG_FILE);
-  headIdx = tailIdx = 0;
-  Serial.println("[FS] FORMATEADO (pon FORMAT_ON_BOOT en 0 tras verificar)");
+  if (fsOk) {
+    LittleFS.remove(BUFFER_FILE);
+    LittleFS.remove(HEAD_FILE);
+    LittleFS.remove(LOG_FILE);
+    LittleFS.remove(USERS_FILE);
+    LittleFS.remove(MSGS_FILE);
+    headIdx = tailIdx = 0;
+    Serial.println("[FS] FORMATEADO");
+  }
 #endif
 
-  loadHeadUnlocked();
-  File f = LittleFS.open(BUFFER_FILE, "r");
-  tailIdx = f ? (f.size() / sizeof(StorageRecord)) : 0;
-  if (f) f.close();
-  if (headIdx > tailIdx) headIdx = tailIdx;
+  // 2. Auto-detectar MicroSD 32GB por SPI (si esta conectada -> Nodo Servidor!)
+#if ENABLE_SD_SERVER
+  spiSD.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+  if (SD.begin(PIN_SD_CS, spiSD, 10000000UL)) {
+    if (SD.cardType() != CARD_NONE) {
+      sdOk = true;
+      if (!SD.exists(SD_DIR)) SD.mkdir(SD_DIR);
+      Serial.printf("[SD] MICROSD DETECTADA -> ESTE NODO ES SERVIDOR HUB! (%lu MB total)\n",
+                    (unsigned long)(SD.cardSize() / (1024ULL * 1024ULL)));
+    }
+  }
+  if (!sdOk) {
+    Serial.println("[SD] Sin MicroSD conectada -> modo Semilla estandar (LittleFS)");
+  }
+#endif
 
-  uint32_t pend  = (tailIdx > headIdx) ? (tailIdx - headIdx) : 0;
-  uint32_t freeB = LittleFS.totalBytes() - LittleFS.usedBytes();
+  // 3. Cargar indices de buffer, usuarios y conteo de mensajes
+  if (fsOk) {
+    loadHeadUnlocked();
+    File f = LittleFS.open(BUFFER_FILE, "r");
+    tailIdx = f ? (f.size() / sizeof(StorageRecord)) : 0;
+    if (f) f.close();
+    if (headIdx > tailIdx) headIdx = tailIdx;
+  }
+
+  g_userCount = 0;
+  memset(g_users, 0, sizeof(g_users));
+  if (fsOk) loadUsersFromFsUnlocked(LittleFS, USERS_FILE);
+  if (sdOk) loadUsersFromFsUnlocked(SD, SD_USERS_FILE);
+
+  // Contar mensajes respaldados
+  g_savedMsgCount = 0;
+  if (sdOk && SD.exists(SD_MSGS_FILE)) {
+    File mf = SD.open(SD_MSGS_FILE, FILE_READ);
+    if (mf) { g_savedMsgCount = (uint16_t)(mf.size() / sizeof(SavedMessage)); mf.close(); }
+  } else if (fsOk && LittleFS.exists(MSGS_FILE)) {
+    File mf = LittleFS.open(MSGS_FILE, "r");
+    if (mf) { g_savedMsgCount = (uint16_t)(mf.size() / sizeof(SavedMessage)); mf.close(); }
+  }
+
+  uint32_t freeB = fsOk ? (LittleFS.totalBytes() - LittleFS.usedBytes()) : 0;
   unlockFS();
 
-  Serial.printf("[FS] LittleFS listo | Pendientes=%lu | Libre=%lu B\n",
-                (unsigned long)pend, (unsigned long)freeB);
-  return true;
+  Serial.printf("[FS] Listo | SD=%s | Usuarios=%u | Msgs=%u | LibreFS=%lu B\n",
+                sdOk ? "SERVIDOR-OK" : "NO", g_userCount, g_savedMsgCount, (unsigned long)freeB);
+  return fsOk;
 }
 
-/* ------------------------------------------------------------------ */
+/* --- Estado SD ------------------------------------------------------- */
+bool storageHasSd() { return sdOk; }
+
+uint32_t storageSdTotalMB() {
+  if (!sdOk || !lockFS(pdMS_TO_TICKS(100))) return 0;
+  uint32_t mb = (uint32_t)(SD.totalBytes() / (1024ULL * 1024ULL));
+  unlockFS();
+  return mb;
+}
+
+uint32_t storageSdUsedMB() {
+  if (!sdOk || !lockFS(pdMS_TO_TICKS(100))) return 0;
+  uint32_t mb = (uint32_t)(SD.usedBytes() / (1024ULL * 1024ULL));
+  unlockFS();
+  return mb;
+}
+
+/* --- Buffer & CSV ---------------------------------------------------- */
 uint32_t storageFreeBytes() {
   if (!fsOk || !lockFS()) return 0;
   uint32_t freeB = LittleFS.totalBytes() - LittleFS.usedBytes();
@@ -94,16 +212,11 @@ uint32_t storagePending() {
 bool storageBuffer(const StorageRecord &rec) {
   if (!fsOk || !lockFS()) return false;
   if ((tailIdx - headIdx) >= MAX_BUFFERED_PKTS) { unlockFS(); return false; }
-
   File f = LittleFS.open(BUFFER_FILE, "a");
   if (!f) { unlockFS(); return false; }
   size_t w = f.write((const uint8_t *)&rec, sizeof(StorageRecord));
   f.close();
-  if (w == sizeof(StorageRecord)) {
-    tailIdx++;
-    unlockFS();
-    return true;
-  }
+  if (w == sizeof(StorageRecord)) { tailIdx++; unlockFS(); return true; }
   unlockFS();
   return false;
 }
@@ -111,14 +224,12 @@ bool storageBuffer(const StorageRecord &rec) {
 bool storagePop(StorageRecord &out) {
   if (!fsOk || !lockFS()) return false;
   if (tailIdx <= headIdx) { unlockFS(); return false; }
-
   File f = LittleFS.open(BUFFER_FILE, "r");
   if (!f) { unlockFS(); return false; }
   bool ok = f.seek(headIdx * sizeof(StorageRecord)) &&
             (f.read((uint8_t *)&out, sizeof(StorageRecord)) == sizeof(StorageRecord));
   f.close();
   if (!ok) { unlockFS(); return false; }
-
   headIdx++;
   saveHeadUnlocked();
   if (headIdx >= tailIdx) {
@@ -131,21 +242,8 @@ bool storagePop(StorageRecord &out) {
   return true;
 }
 
-void storageLogCsv(const StorageRecord &rec) {
-  if (!fsOk || !lockFS()) return;
-
-  if (LittleFS.exists(LOG_FILE)) {
-    File chk = LittleFS.open(LOG_FILE, "r");
-    bool tooBig = (chk && chk.size() > 524288UL);
-    if (chk) chk.close();
-    if (tooBig) LittleFS.remove(LOG_FILE);
-  }
-
-  bool nuevo = !LittleFS.exists(LOG_FILE);
-  File f = LittleFS.open(LOG_FILE, "a");
-  if (!f) { unlockFS(); return; }
-
-  if (nuevo) {
+static void writeCsvLine(File &f, bool writeHdr, const StorageRecord &rec) {
+  if (writeHdr) {
     f.println("uptime_s,node,seq,rssi_dBm,hops,temp_C,hum_pct,pres_hPa,vib_mg,"
               "pm25,pm10,vrms_V,irms_A,uv,pH,mq135_mV,vbat_mV,sim,flags");
   }
@@ -156,39 +254,206 @@ void storageLogCsv(const StorageRecord &rec) {
            d.vib_mg, d.pm25, d.pm10, d.vrms_x10 / 10.0f, d.irms_x100 / 100.0f,
            d.uv_x100 / 100.0f, d.ph_x100 / 100.0f, d.mq135_raw,
            (unsigned)d.vbat_x50 * 50, d.simulated, d.sensorFlags);
-  f.close();
+}
+
+void storageLogCsv(const StorageRecord &rec) {
+  if (!lockFS()) return;
+
+  if (fsOk) {
+    if (LittleFS.exists(LOG_FILE)) {
+      File chk = LittleFS.open(LOG_FILE, "r");
+      bool tooBig = (chk && chk.size() > 524288UL);
+      if (chk) chk.close();
+      if (tooBig) LittleFS.remove(LOG_FILE);
+    }
+    bool nuevo = !LittleFS.exists(LOG_FILE);
+    File f = LittleFS.open(LOG_FILE, "a");
+    if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
+  }
+
+  // Respaldo masivo en MicroSD 32 GB (sin limite de 512 KB!)
+  if (sdOk) {
+    bool nuevo = !SD.exists(SD_LOG_FILE);
+    File f = SD.open(SD_LOG_FILE, FILE_APPEND);
+    if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
+  }
+
   unlockFS();
 }
 
 bool storageReadCsvToClient(void *webServerPtr) {
   WebServer *srv = static_cast<WebServer *>(webServerPtr);
-  if (!srv || !fsOk || !lockFS(pdMS_TO_TICKS(1000))) return false;
+  if (!srv || !lockFS(pdMS_TO_TICKS(1000))) return false;
 
-  File f = LittleFS.open(LOG_FILE, "r");
+  File f;
+  if (sdOk && SD.exists(SD_LOG_FILE)) {
+    f = SD.open(SD_LOG_FILE, FILE_READ);
+  } else if (fsOk) {
+    f = LittleFS.open(LOG_FILE, "r");
+  }
   if (!f) { unlockFS(); return false; }
-  srv->sendHeader("Content-Disposition", "attachment; filename=semilla_v2.csv");
+  srv->sendHeader("Content-Disposition", "attachment; filename=semilla_v3.csv");
   srv->streamFile(f, "text/csv");
   f.close();
   unlockFS();
   return true;
 }
 
-/* ------------------------------------------------------------------ *
- *  Configuracion persistente NVS (Preferences)
- * ------------------------------------------------------------------ */
+/* --- Base de Datos de Cuentas (Carnet + Nombre + PassHash) ----------- */
+bool storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, bool allowOverwrite) {
+  if (!carnet || !carnet[0] || !name || !name[0]) return false;
+  if (!lockFS()) return false;
+
+  for (uint8_t i = 0; i < g_userCount; i++) {
+    if (strcasecmp(g_users[i].carnet, carnet) == 0) {
+      if (!allowOverwrite && g_users[i].passHash != passHash) {
+        unlockFS();
+        return false; // carnet ya registrado con otra clave
+      }
+      strncpy(g_users[i].name, name, NODE_NAME_LEN - 1);
+      g_users[i].name[NODE_NAME_LEN - 1] = '\0';
+      g_users[i].passHash = passHash;
+      g_users[i].active   = 1;
+      persistUsersUnlocked();
+      unlockFS();
+      return true;
+    }
+  }
+
+  if (g_userCount >= MAX_USERS_CACHE) { unlockFS(); return false; }
+  UserAccount &u = g_users[g_userCount++];
+  memset(&u, 0, sizeof(u));
+  strncpy(u.carnet, carnet, CARNET_LEN - 1);
+  strncpy(u.name,   name,   NODE_NAME_LEN - 1);
+  u.passHash = passHash;
+  u.active   = 1;
+  persistUsersUnlocked();
+  unlockFS();
+  return true;
+}
+
+bool storageAuthUser(const char *carnet, const char *pass, UserAccount &outUser) {
+  if (!carnet || !carnet[0] || !lockFS()) return false;
+  uint32_t h = storageHashPass(pass ? pass : "");
+  for (uint8_t i = 0; i < g_userCount; i++) {
+    if (g_users[i].active && strcasecmp(g_users[i].carnet, carnet) == 0) {
+      if (g_users[i].passHash == h) {
+        outUser = g_users[i];
+        unlockFS();
+        return true;
+      }
+      unlockFS();
+      return false;
+    }
+  }
+  unlockFS();
+  return false;
+}
+
+bool storageFindUser(const char *carnet, UserAccount &outUser) {
+  if (!carnet || !carnet[0] || !lockFS()) return false;
+  for (uint8_t i = 0; i < g_userCount; i++) {
+    if (g_users[i].active && strcasecmp(g_users[i].carnet, carnet) == 0) {
+      outUser = g_users[i];
+      unlockFS();
+      return true;
+    }
+  }
+  unlockFS();
+  return false;
+}
+
+uint8_t storageListUsers(UserAccount *outArr, uint8_t maxCount) {
+  if (!outArr || maxCount == 0 || !lockFS()) return 0;
+  uint8_t n = (g_userCount < maxCount) ? g_userCount : maxCount;
+  for (uint8_t i = 0; i < n; i++) outArr[i] = g_users[i];
+  unlockFS();
+  return n;
+}
+
+uint8_t storageUserCount() { return g_userCount; }
+
+/* --- Respaldo Persistente de Mensajes (SD 32GB + LittleFS) ----------- */
+void storageAppendMessage(const SavedMessage &m) {
+  if (!lockFS()) return;
+
+  if (sdOk) {
+    File f = SD.open(SD_MSGS_FILE, FILE_APPEND);
+    if (f) {
+      f.write((const uint8_t *)&m, sizeof(SavedMessage));
+      g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
+      f.close();
+    }
+  }
+
+  if (fsOk) {
+    // En LittleFS mantener un respaldo acotado (~MAX_SAVED_MSGS_FS)
+    if (LittleFS.exists(MSGS_FILE)) {
+      File chk = LittleFS.open(MSGS_FILE, "r");
+      size_t cnt = chk ? (chk.size() / sizeof(SavedMessage)) : 0;
+      if (chk) chk.close();
+      if (cnt >= MAX_SAVED_MSGS_FS * 2) {
+        // Rotar conservando los ultimos MAX_SAVED_MSGS_FS/2
+        LittleFS.remove(MSGS_FILE);
+      }
+    }
+    File f = LittleFS.open(MSGS_FILE, "a");
+    if (f) {
+      f.write((const uint8_t *)&m, sizeof(SavedMessage));
+      if (!sdOk) g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
+      f.close();
+    }
+  }
+
+  unlockFS();
+}
+
+uint16_t storageSavedMsgCount() { return g_savedMsgCount; }
+
+uint8_t storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount) {
+  if (!outArr || maxCount == 0 || !lockFS()) return 0;
+
+  File f;
+  if (sdOk && SD.exists(SD_MSGS_FILE)) {
+    f = SD.open(SD_MSGS_FILE, FILE_READ);
+  } else if (fsOk && LittleFS.exists(MSGS_FILE)) {
+    f = LittleFS.open(MSGS_FILE, "r");
+  }
+  if (!f) { unlockFS(); return 0; }
+
+  size_t total = f.size() / sizeof(SavedMessage);
+  size_t start = (total > maxCount) ? (total - maxCount) : 0;
+  uint8_t loaded = 0;
+
+  if (f.seek(start * sizeof(SavedMessage))) {
+    while (loaded < maxCount &&
+           f.read((uint8_t *)&outArr[loaded], sizeof(SavedMessage)) == sizeof(SavedMessage)) {
+      outArr[loaded].fromCarnet[CARNET_LEN - 1] = '\0';
+      outArr[loaded].toCarnet[CARNET_LEN - 1]   = '\0';
+      outArr[loaded].senderName[NODE_NAME_LEN - 1] = '\0';
+      outArr[loaded].text[CHAT_TEXT_LEN - 1]    = '\0';
+      loaded++;
+    }
+  }
+  f.close();
+  unlockFS();
+  return loaded;
+}
+
+/* --- Configuracion NVS ----------------------------------------------- */
 void storageLoadConfig(NodeConfig &cfg, const char *fallbackName) {
   memset(&cfg, 0, sizeof(cfg));
   cfg.nodeIdOverride = 0;
   cfg.policyFlags    = POL_DEFAULT | (SIMULATE_SENSORS_BOOT ? POL_SIM_MODE : 0);
-  cfg.schedStartMin  = 7 * 60;    // 07:00
-  cfg.schedEndMin    = 19 * 60;   // 19:00
+  cfg.schedStartMin  = 7 * 60;
+  cfg.schedEndMin    = 19 * 60;
   cfg.requireLogin   = (DEFAULT_REQUIRE_LOGIN != 0);
   strncpy(cfg.nodeName,   fallbackName,        sizeof(cfg.nodeName) - 1);
   strncpy(cfg.adminPass,  DEFAULT_ADMIN_PASS,  sizeof(cfg.adminPass) - 1);
   strncpy(cfg.viewerPass, DEFAULT_VIEWER_PASS, sizeof(cfg.viewerPass) - 1);
 
   Preferences p;
-  if (p.begin("semilla2", true)) {
+  if (p.begin("semilla3", true)) {
     cfg.nodeIdOverride = p.getUChar("nid", 0);
     cfg.policyFlags    = p.getUChar("pol", cfg.policyFlags);
     cfg.schedStartMin  = p.getUShort("sStart", cfg.schedStartMin);
@@ -196,27 +461,18 @@ void storageLoadConfig(NodeConfig &cfg, const char *fallbackName) {
     cfg.requireLogin   = p.getBool("reqLog",   cfg.requireLogin);
 
     String n = p.getString("name", "");
-    if (n.length() > 0) {
-      strncpy(cfg.nodeName, n.c_str(), sizeof(cfg.nodeName) - 1);
-      cfg.nodeName[sizeof(cfg.nodeName) - 1] = '\0';
-    }
+    if (n.length() > 0) strncpy(cfg.nodeName, n.c_str(), sizeof(cfg.nodeName) - 1);
     String ap = p.getString("apass", "");
-    if (ap.length() > 0) {
-      strncpy(cfg.adminPass, ap.c_str(), sizeof(cfg.adminPass) - 1);
-      cfg.adminPass[sizeof(cfg.adminPass) - 1] = '\0';
-    }
+    if (ap.length() > 0) strncpy(cfg.adminPass, ap.c_str(), sizeof(cfg.adminPass) - 1);
     String vp = p.getString("vpass", "");
-    if (vp.length() > 0) {
-      strncpy(cfg.viewerPass, vp.c_str(), sizeof(cfg.viewerPass) - 1);
-      cfg.viewerPass[sizeof(cfg.viewerPass) - 1] = '\0';
-    }
+    if (vp.length() > 0) strncpy(cfg.viewerPass, vp.c_str(), sizeof(cfg.viewerPass) - 1);
     p.end();
   }
 }
 
 void storageSaveConfig(const NodeConfig &cfg) {
   Preferences p;
-  if (p.begin("semilla2", false)) {
+  if (p.begin("semilla3", false)) {
     p.putUChar("nid",     cfg.nodeIdOverride);
     p.putUChar("pol",     cfg.policyFlags);
     p.putUShort("sStart", cfg.schedStartMin);
