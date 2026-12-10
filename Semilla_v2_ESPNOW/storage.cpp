@@ -72,6 +72,7 @@ static void loadUsersFromFsUnlocked(fs::FS &fs, const char *path) {
     if (!u.active || !u.carnet[0]) continue;
     u.carnet[CARNET_LEN - 1] = '\0';
     u.name[NODE_NAME_LEN - 1] = '\0';
+    if ((u.perms & UPERM_EXPLICIT_BIT) == 0) u.perms = UPERM_DEFAULT | UPERM_EXPLICIT_BIT;
     bool found = false;
     for (uint8_t i = 0; i < g_userCount; i++) {
       if (strcasecmp(g_users[i].carnet, u.carnet) == 0) {
@@ -338,10 +339,13 @@ bool storageReadCsvToClient(void *webServerPtr) {
   return true;
 }
 
-/* --- Base de Datos de Cuentas (Carnet + Nombre + PassHash) ----------- */
-bool storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, bool allowOverwrite) {
+/* --- Base de Datos de Cuentas (Carnet + Nombre + PassHash + Permisos) - */
+bool storageUpsertUser(const char *carnet, const char *name, uint32_t passHash,
+                       bool allowOverwrite, uint8_t perms) {
   if (!carnet || !carnet[0] || !name || !name[0]) return false;
   if (!lockFS()) return false;
+
+  uint8_t normPerms = (perms & 0x0F) | UPERM_EXPLICIT_BIT;
 
   for (uint8_t i = 0; i < g_userCount; i++) {
     if (strcasecmp(g_users[i].carnet, carnet) == 0) {
@@ -353,6 +357,7 @@ bool storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, 
       g_users[i].name[NODE_NAME_LEN - 1] = '\0';
       g_users[i].passHash = passHash;
       g_users[i].active   = 1;
+      if (allowOverwrite) g_users[i].perms = normPerms;
       persistUsersUnlocked();
       unlockFS();
       return true;
@@ -366,9 +371,43 @@ bool storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, 
   strncpy(u.name,   name,   NODE_NAME_LEN - 1);
   u.passHash = passHash;
   u.active   = 1;
+  u.perms    = normPerms;
   persistUsersUnlocked();
   unlockFS();
   return true;
+}
+
+bool storageSetUserPerms(const char *carnet, uint8_t perms, UserAccount *outUpdated) {
+  if (!carnet || !carnet[0] || !lockFS()) return false;
+  for (uint8_t i = 0; i < g_userCount; i++) {
+    if (g_users[i].active && strcasecmp(g_users[i].carnet, carnet) == 0) {
+      g_users[i].perms = (perms & 0x0F) | UPERM_EXPLICIT_BIT;
+      if (outUpdated) *outUpdated = g_users[i];
+      persistUsersUnlocked();
+      unlockFS();
+      return true;
+    }
+  }
+  unlockFS();
+  return false;
+}
+
+bool storageDeleteUser(const char *carnet) {
+  if (!carnet || !carnet[0] || !lockFS()) return false;
+  for (uint8_t i = 0; i < g_userCount; i++) {
+    if (strcasecmp(g_users[i].carnet, carnet) == 0) {
+      for (uint8_t j = i; j + 1 < g_userCount; j++) {
+        g_users[j] = g_users[j + 1];
+      }
+      g_userCount--;
+      memset(&g_users[g_userCount], 0, sizeof(UserAccount));
+      persistUsersUnlocked();
+      unlockFS();
+      return true;
+    }
+  }
+  unlockFS();
+  return false;
 }
 
 bool storageAuthUser(const char *carnet, const char *pass, UserAccount &outUser) {

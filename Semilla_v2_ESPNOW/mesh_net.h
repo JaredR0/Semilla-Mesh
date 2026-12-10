@@ -78,7 +78,8 @@ void     meshTick();
 bool     meshPublishTelemetry(const TelemetryPayload &tel);
 bool     meshSendChat(const char *fromCarnet, const char *toCarnet,
                       const char *senderName, const char *text, bool isSos);
-bool     meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash);
+bool     meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash,
+                           uint8_t perms = UPERM_DEFAULT, bool active = true);
 bool     meshRequestHubSync();
 uint8_t  meshSdHubNodeId();     // 0 = ninguno detectado, o ID del nodo con MicroSD
 uint16_t meshTriggerPing();

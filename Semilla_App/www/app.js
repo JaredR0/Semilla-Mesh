@@ -1,8 +1,9 @@
 /* =====================================================================
- *  app.js — Semilla Mesh v3.1 (Fisico · Sin Simulador)
- *  Transporte Dual: Bluetooth BLE (Android APK + Web Bluetooth / Bluefy)
- *                   + Wi-Fi Local (iPhone App Standalone 100% sin internet)
- *  Cuentas por Carnet + Chat Privado (DM) + Servidor MicroSD
+ *  app.js — Semilla Mesh v3.2
+ *  - Pre-Login: Instalar RF + Sincronizacion de Red / SD Hub
+ *  - Separacion de Roles: Carnet = solo Sensores + Chat (segun permisos)
+ *                         Admin  = Metricas completas + Usuarios/Permisos
+ *  - Transporte Dual: Bluetooth BLE + Wi-Fi Local (App Standalone iPhone)
  * ===================================================================== */
 (() => {
   const $ = id => document.getElementById(id);
@@ -15,6 +16,12 @@
   const POL_RX = 0x01, POL_TX = 0x02, POL_RELAY = 0x04,
         POL_TEL = 0x08, POL_ALWAYS = 0x10;
 
+  // Permisos individuales por cuenta (espejo de packet.h)
+  const UPERM_SENSORS  = 0x01;
+  const UPERM_CHAT_GEN = 0x02;
+  const UPERM_CHAT_TX  = 0x04;
+  const UPERM_CHAT_DM  = 0x08;
+
   const IS_LOCAL_ESP   = (location.protocol === 'http:' && /^(192\.168\.|10\.|172\.)/.test(location.hostname));
   const HAS_NATIVE_BLE = !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SemillaBle);
   const HAS_WEB_BLE    = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
@@ -26,22 +33,28 @@
   let baseUrl   = IS_LOCAL_ESP ? location.origin : (localStorage.getItem('semilla_host') || 'http://192.168.4.1');
   let token     = '';
   let userRole  = '';
+  let myPerms   = 0x0F;
   let meCarnet  = '';
   let meName    = '';
-  let chatMode  = 'all';  // 'all' | 'dm'
-  let activeDm  = '';     // '' = General | '<carnet>' = DM privado
+  let chatMode  = 'all';
+  let activeDm  = '';
   let desktopMonitorMode = false;
   let curTab    = 'dash';
   let selNode   = 'local';
   let lastData  = null;
   let seenUid   = 0;
   let pollTimer = null;
-  let instTimer = null;
+
+  // Site-Survey (compartido entre Pre-Login 'pre' y Admin 'adm')
+  let instTimer   = null;
   let instRunning = false;
+  let instContext = 'pre'; // 'pre' | 'adm'
   let audioGuide  = false;
   let audioCtx    = null;
+  let lastInstReport = null;
+
   let adminLoadedTarget = null;
-  let deployLog   = JSON.parse(localStorage.getItem('semilla_deploy_log') || '[]');
+  let deployLog = JSON.parse(localStorage.getItem('semilla_deploy_log') || '[]');
 
   /* --- Puente Bluetooth BLE ------------------------------------------ */
   let bleConnected  = false;
@@ -107,7 +120,7 @@
 
     const res = await promise;
     if (res.code === 401 && path !== '/api/login' && path !== '/api/register') {
-      doLogout('Sesion expirada.');
+      doLogout((res.data && res.data.error) || 'Sesion expirada.');
       throw new Error('401');
     }
     return res.data;
@@ -120,7 +133,7 @@
       $('bleTitle').textContent = `Bluetooth enlazado a ${bleDevName}`;
       $('bleBadge').textContent = 'BLE Activo';
       $('bleBadge').className   = 'pill on';
-      $('bleDesc').textContent  = 'Listo: tu Wi-Fi e internet siguen activos. Ingresa tus credenciales abajo.';
+      $('bleDesc').textContent  = 'Listo: tu Wi-Fi e internet siguen activos. Puedes Instalar/Sincronizar o iniciar sesion abajo.';
       $('btnBleConnect').textContent = 'Conectado por Bluetooth';
     } else {
       card.classList.remove('ok');
@@ -184,7 +197,7 @@
     updateBleBanner();
   };
 
-  /* --- Inicializacion segun entorno (iPhone Safari vs Standalone vs APK) */
+  /* --- Inicializacion segun entorno ---------------------------------- */
   if (IS_IOS && !IS_STANDALONE && !HAS_WEB_BLE && !localStorage.getItem('semilla_hide_ios_tip')) {
     $('iosInstallCard').classList.remove('hidden');
   }
@@ -202,29 +215,37 @@
   if (IS_DESKTOP) {
     $('desktopBadge').classList.remove('hidden');
     $('segAdmin').classList.add('hidden');
+    $('authSegTabs').classList.add('cols3');
   }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  /* --- Tabs de Login ------------------------------------------------- */
+  /* --- Tabs de Login (Carnet / Cuenta / Instalar / Admin) ------------ */
   function setAuthMode(m) {
     showAuthErr('');
-    ['Login', 'Reg', 'Admin'].forEach(k => {
+    if (m !== 'inst' && instRunning && instContext === 'pre') stopInstallProbe();
+    ['Login', 'Reg', 'Inst', 'Admin'].forEach(k => {
       const on = (k.toLowerCase() === m);
       $('seg' + k).classList.toggle('act', on);
       $('frm' + k).classList.toggle('hidden', !on);
     });
+    if (m === 'inst') refreshPreSyncOnce();
   }
   $('segLogin').onclick = () => setAuthMode('login');
   $('segReg').onclick   = () => setAuthMode('reg');
+  $('segInst').onclick  = () => setAuthMode('inst');
   $('segAdmin').onclick = () => setAuthMode('admin');
 
   /* --- Helpers API Unificados (BLE / HTTP Wi-Fi) --------------------- */
   async function apiGet(path) {
     if (bleConnected) return bleRpc(path, {});
     const res = await fetch(baseUrl + path, { headers: token ? { 'X-Auth-Token': token } : {} });
-    if (res.status === 401) { doLogout('Sesion expirada.'); throw new Error('401'); }
+    if (res.status === 401) {
+      const errObj = await res.json().catch(() => ({}));
+      doLogout(errObj.error || 'Sesion expirada.');
+      throw new Error('401');
+    }
     return res.json();
   }
 
@@ -235,9 +256,15 @@
     if (token) headers['X-Auth-Token'] = token;
     const res = await fetch(baseUrl + path, { method: 'POST', headers, body });
     const data = await res.json().catch(() => ({ error: 'Error HTTP ' + res.status }));
-    if (res.status === 401 && path !== '/api/login' && path !== '/api/register') doLogout('Sesion expirada.');
+    if (res.status === 401 && path !== '/api/login' && path !== '/api/register') {
+      doLogout(data.error || 'Sesion expirada.');
+    }
     if (!res.ok && !data.error) data.error = 'Error HTTP ' + res.status;
     return data;
+  }
+
+  function hasNodeLink() {
+    return bleConnected || IS_LOCAL_ESP || location.protocol !== 'https:';
   }
 
   function showAuthErr(msg) {
@@ -272,18 +299,50 @@
     } catch (e) {}
   }
 
+  /* --- Permisos y Separacion de Vistas (Usuario vs Admin) ------------ */
+  function isAdminSession() {
+    return (userRole === 'admin') && !desktopMonitorMode;
+  }
+
+  function applyRoleAndPermsUI() {
+    const isAdm = isAdminSession();
+
+    // Metricas de red, SD Hub, Nodos, Topologia, QoS e Instalar interno: SOLO ADMIN
+    $('adminMetricsWrap').classList.toggle('hidden', !isAdm);
+    $('idLbl').classList.toggle('hidden', !isAdm);
+    $('tDashLbl').textContent = isAdm ? 'Inicio' : 'Sensores';
+
+    $('tAdmin').classList.toggle('hidden', !isAdm);
+    $('tInstall').classList.toggle('hidden', !isAdm);
+    $('tNet').classList.toggle('hidden', !isAdm);
+
+    const canSens    = isAdm || ((myPerms & UPERM_SENSORS) !== 0);
+    const canChatGen = isAdm || ((myPerms & UPERM_CHAT_GEN) !== 0);
+    const canChatDm  = isAdm || ((myPerms & UPERM_CHAT_DM) !== 0);
+    const canAnyChat = !desktopMonitorMode && (canChatGen || canChatDm);
+
+    $('tDash').classList.toggle('hidden', !isAdm && !canSens);
+    $('tChat').classList.toggle('hidden', !canAnyChat);
+
+    // Si el admin le quito acceso a la pestana actual, redirigir a una permitida
+    if (curTab === 'chat' && !canAnyChat) setTab('dash');
+    if (curTab === 'dash' && !isAdm && !canSens && canAnyChat) setTab('chat');
+  }
+
   /* --- Entrada / Salida ---------------------------------------------- */
   async function enterApp(res) {
+    stopInstallProbe();
     userRole = res.role || 'viewer';
     meCarnet = res.carnet || 'viewer';
     meName   = res.name   || meCarnet;
+    myPerms  = (userRole === 'admin') ? 0x0F : 0x0F;
     desktopMonitorMode = !!res.desktopMonitor && !bleConnected;
 
     $('authScreen').classList.add('hidden');
     $('appScreen').classList.remove('hidden');
     $('bnav').classList.remove('hidden');
 
-    const isAdm = (userRole === 'admin') && !desktopMonitorMode;
+    const isAdm = isAdminSession();
     $('rolePill').classList.toggle('hidden', !isAdm && !desktopMonitorMode);
     if (desktopMonitorMode) {
       $('rolePill').textContent = 'Monitor PC';
@@ -295,14 +354,9 @@
 
     $('linkPill').textContent = bleConnected ? 'BLE' : (IS_STANDALONE ? 'App Local' : 'Wi-Fi');
     $('linkPill').className   = 'pill ' + (bleConnected ? 'ble' : 'on');
-    $('meLbl').textContent    = `${meName} (${meCarnet})`;
+    $('meLbl').textContent    = isAdm ? 'Administrador' : `${meName} (${meCarnet})`;
 
-    $('tAdmin').classList.toggle('hidden', !isAdm);
-    $('tInstall').classList.toggle('hidden', desktopMonitorMode);
-    $('tNet').classList.toggle('hidden', desktopMonitorMode);
-    $('tChat').classList.toggle('hidden', desktopMonitorMode);
-
-    $('instProvisionCard').classList.toggle('hidden', !isAdm);
+    applyRoleAndPermsUI();
     renderDeployLog();
     setTab('dash');
 
@@ -321,16 +375,20 @@
       instRunning = false;
       apiPost('/api/install/stop', {}).catch(() => {});
     }
-    $('btnInstToggle').textContent = 'Iniciar Medicion';
-    $('btnInstToggle').classList.remove('sos');
-    $('btnInstToggle').classList.add('pri');
+    ['btnInstToggle', 'preInstToggle'].forEach(id => {
+      const b = $(id);
+      if (!b) return;
+      b.textContent = (id === 'preInstToggle') ? 'Medir RF' : 'Iniciar Medicion';
+      b.classList.remove('sos');
+      b.classList.add('pri');
+    });
   }
 
   function doLogout(msg = '') {
     stopInstallProbe();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (token) apiPost('/api/logout', {}).catch(() => {});
-    token = ''; userRole = ''; lastData = null; adminLoadedTarget = null; activeDm = ''; chatMode = 'all';
+    token = ''; userRole = ''; myPerms = 0x0F; lastData = null; adminLoadedTarget = null; activeDm = ''; chatMode = 'all';
     $('appScreen').classList.add('hidden');
     $('bnav').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
@@ -339,7 +397,7 @@
 
   async function runLogin(u, p, optName = '') {
     showAuthErr('');
-    if (!bleConnected && !IS_LOCAL_ESP && location.protocol === 'https:') {
+    if (!hasNodeLink()) {
       showAuthErr('Primero conecta por Bluetooth (BLE) arriba, o conectate al Wi-Fi Semilla-X y abre http://192.168.4.1.');
       return;
     }
@@ -370,7 +428,7 @@
 
   $('btnRegister').onclick = async () => {
     showAuthErr('');
-    if (!bleConnected && !IS_LOCAL_ESP && location.protocol === 'https:') {
+    if (!hasNodeLink()) {
       showAuthErr('Conecta primero por Bluetooth (BLE) arriba o entra por http://192.168.4.1.');
       return;
     }
@@ -406,7 +464,7 @@
       $('v' + suf).classList.toggle('hidden', !on);
     });
     if (t === 'chat' && lastData) { seenUid = lastData.latestUid || seenUid; $('bdg').classList.add('hidden'); }
-    if (t === 'admin' && lastData) populateAdminForm();
+    if (t === 'admin' && lastData) { populateAdminForm(); renderAdminUsers(lastData); }
     if (t === 'install' && lastData) {
       const nextId = Math.max(1, (lastData.nodes ? lastData.nodes.length : 0) + 1);
       if (!$('instNewId').value) $('instNewId').value = nextId;
@@ -450,7 +508,7 @@
     return out.join('');
   }
 
-  /* --- Render SD Hub Banner + Meter ---------------------------------- */
+  /* --- Render SD Hub Banner (SOLO ADMIN) ----------------------------- */
   function renderSdBanner(d) {
     const s = d.sdHub || {};
     const bn = $('sdBanner');
@@ -480,19 +538,14 @@
     }
   }
 
-  /* --- Quick Actions (Google Home row) ------------------------------- */
+  /* --- Quick Actions (SOLO ADMIN) ------------------------------------ */
   $('qaSync').onclick = async () => {
     const lbl = $('qaSync').querySelector('span:last-child');
     lbl.textContent = 'Sync...';
     await apiPost('/api/sync', {}).catch(() => {});
     setTimeout(async () => { await poll(); lbl.textContent = 'Sync SD'; }, 900);
   };
-
-  $('qaPing').onclick = async () => {
-    setTab('net');
-    $('btnPing').click();
-  };
-
+  $('qaPing').onclick = async () => { setTab('net'); $('btnPing').click(); };
   $('qaCsv').onclick = () => {
     if (bleConnected) {
       alert('Para descargar el archivo CSV completo conectate por Wi-Fi Local (http://192.168.4.1) o lee la MicroSD.');
@@ -500,14 +553,21 @@
     }
     window.open(baseUrl + '/api/csv?token=' + encodeURIComponent(token), '_blank');
   };
-
   $('qaQr').onclick = () => openQr();
 
-  /* --- Render Sensores & Nodos --------------------------------------- */
+  /* --- Render Sensores ----------------------------------------------- */
   function renderSensors(d) {
-    let pills = `<button class="nsel ${selNode === 'local' ? 'act' : ''}" onclick="window._pickNode('local')">${esc(d.name)} (Local)</button>`;
+    const isAdm = isAdminSession();
+    if (!isAdm && !(myPerms & UPERM_SENSORS)) {
+      $('nodePills').innerHTML = '';
+      $('sensArea').innerHTML = '<div class="empty">El Administrador deshabilito el acceso al monitor de sensores para tu cuenta.</div>';
+      $('sparkBox').classList.add('hidden');
+      return;
+    }
+
+    let pills = `<button class="nsel ${selNode === 'local' ? 'act' : ''}" onclick="window._pickNode('local')">${esc(d.name)}</button>`;
     d.nodes.forEach(n => {
-      pills += `<button class="nsel ${selNode === n.id ? 'act' : ''}" onclick="window._pickNode(${n.id})">${esc(n.name)} (#${n.id})</button>`;
+      pills += `<button class="nsel ${selNode === n.id ? 'act' : ''}" onclick="window._pickNode(${n.id})">${esc(n.name)}</button>`;
     });
     $('nodePills').innerHTML = pills;
 
@@ -537,7 +597,7 @@
     if (tel.vbat > 0) cards.push(sCard('Bateria', (tel.vbat / 1000).toFixed(2), 'V', ((tel.vbat - 3200) / 1000) * 100, tel.vbat > 3500 ? '#10b981' : '#ef4444'));
 
     if (!cards.length) {
-      $('sensArea').innerHTML = `<div class="empty"><b>${esc(label)}</b> operando en modo solo-red (sin sensores I2C conectados).</div>`;
+      $('sensArea').innerHTML = `<div class="empty"><b>${esc(label)}</b> aun no tiene sensores conectados.</div>`;
       $('sparkBox').classList.add('hidden');
     } else {
       $('sensArea').innerHTML = `<div class="sgrid">${cards.join('')}</div>`;
@@ -574,8 +634,11 @@
     }).join('');
   }
 
-  /* --- Chat Global + Privados DM (Signal/Telegram Pattern) ----------- */
+  /* --- Chat Global + Privados DM (Respetando Permisos por Usuario) --- */
   function setChatMode(mode) {
+    const isAdm = isAdminSession();
+    if (mode === 'dm' && !isAdm && !(myPerms & UPERM_CHAT_DM)) return;
+    if (mode === 'all' && !isAdm && !(myPerms & UPERM_CHAT_GEN)) return;
     chatMode = mode;
     $('segChatAll').classList.toggle('act', mode === 'all');
     $('segChatDm').classList.toggle('act', mode === 'dm');
@@ -591,6 +654,9 @@
   $('segChatDm').onclick  = () => setChatMode('dm');
 
   window._pickDm = carnet => {
+    const isAdm = isAdminSession();
+    if (carnet && !isAdm && !(myPerms & UPERM_CHAT_DM)) return;
+    if (!carnet && !isAdm && !(myPerms & UPERM_CHAT_GEN)) return;
     activeDm = carnet || '';
     chatMode = activeDm ? 'dm' : 'all';
     $('segChatAll').classList.toggle('act', chatMode === 'all');
@@ -599,35 +665,63 @@
   };
 
   function renderChat(d) {
-    const canRx = (d.policy & POL_RX) !== 0;
-    const canTx = (d.policy & POL_TX) !== 0;
-    const blk   = $('chatBlocked');
+    const isAdm      = isAdminSession();
+    const allowGen   = isAdm || ((myPerms & UPERM_CHAT_GEN) !== 0);
+    const allowDm    = isAdm || ((myPerms & UPERM_CHAT_DM) !== 0);
+    const allowUserTx= isAdm || ((myPerms & UPERM_CHAT_TX) !== 0);
+    const nodeCanRx  = (d.policy & POL_RX) !== 0;
+    const nodeCanTx  = (d.policy & POL_TX) !== 0;
 
-    if (!canRx && !canTx) {
+    // Ajustar modo activo si Admin quito permiso General o DM
+    if (!allowDm && activeDm) { activeDm = ''; chatMode = 'all'; }
+    if (!allowGen && allowDm && !activeDm) {
+      chatMode = 'dm';
+      const fo = (d.users || []).find(u => u.carnet.toLowerCase() !== meCarnet.toLowerCase());
+      if (fo) activeDm = fo.carnet;
+    }
+
+    $('chatSegWrap').classList.toggle('hidden', !(allowGen && allowDm));
+    $('segChatAll').classList.toggle('act', chatMode === 'all');
+    $('segChatDm').classList.toggle('act', chatMode === 'dm');
+
+    const blk = $('chatBlocked');
+    if (!allowGen && !allowDm) {
+      blk.textContent = 'Tu cuenta no tiene permiso de chat. Solo puedes ver Sensores.';
+      blk.classList.remove('hidden'); $('chatBar').classList.add('hidden');
+      $('dmStrip').innerHTML = ''; $('msgs').innerHTML = '';
+      return;
+    }
+    if (!nodeCanRx && !nodeCanTx) {
       blk.textContent = 'Chat deshabilitado en este nodo por el Administrador.';
       blk.classList.remove('hidden'); $('chatBar').classList.add('hidden');
-    } else if (!canTx) {
-      blk.textContent = 'Modo SOLO LECTURA configurado por el Administrador.';
+    } else if (!nodeCanTx || !allowUserTx) {
+      blk.textContent = 'Modo SOLO LECTURA (sin permiso para enviar mensajes).';
       blk.classList.remove('hidden'); $('chatBar').classList.add('hidden');
     } else {
       blk.classList.add('hidden'); $('chatBar').classList.remove('hidden');
     }
 
+    // Tira de contactos (solo si tiene DM habilitado)
     const users = (d.users || []).filter(u => u.carnet.toLowerCase() !== meCarnet.toLowerCase());
-    let strip = `<div class="dmUser ${activeDm === '' ? 'act' : ''}" onclick="window._pickDm('')">
-      <div class="avatar" style="background:linear-gradient(135deg,#10b981,#0ea5e9)">ALL</div>
-      <div class="dn">General</div>
-      <div class="dc">Malla</div>
-    </div>`;
-    users.forEach(u => {
-      const on = (activeDm.toLowerCase() === u.carnet.toLowerCase());
-      strip += `<div class="dmUser ${on ? 'act' : ''}" onclick="window._pickDm('${esc(u.carnet)}')">
-        <div class="avatar">${esc(initials(u.name))}</div>
-        <div class="dn">${esc(u.name)}</div>
-        <div class="dc">#${esc(u.carnet)}</div>
-      </div>`;
-    });
-    $('dmStrip').innerHTML = strip;
+    if (allowDm) {
+      $('dmStrip').classList.remove('hidden');
+      let strip = allowGen ? `<div class="dmUser ${activeDm === '' ? 'act' : ''}" onclick="window._pickDm('')">
+        <div class="avatar" style="background:linear-gradient(135deg,#10b981,#0ea5e9)">ALL</div>
+        <div class="dn">General</div>
+        <div class="dc">Malla</div>
+      </div>` : '';
+      users.forEach(u => {
+        const on = (activeDm.toLowerCase() === u.carnet.toLowerCase());
+        strip += `<div class="dmUser ${on ? 'act' : ''}" onclick="window._pickDm('${esc(u.carnet)}')">
+          <div class="avatar">${esc(initials(u.name))}</div>
+          <div class="dn">${esc(u.name)}</div>
+          <div class="dc">#${esc(u.carnet)}</div>
+        </div>`;
+      });
+      $('dmStrip').innerHTML = strip;
+    } else {
+      $('dmStrip').classList.add('hidden');
+    }
 
     if (activeDm) {
       const targetU = users.find(x => x.carnet.toLowerCase() === activeDm.toLowerCase());
@@ -636,7 +730,7 @@
       $('txt').placeholder = `Mensaje privado para ${targetU ? targetU.name : activeDm}...`;
     } else {
       $('chatRoomTitle').textContent = 'Canal General';
-      $('chatRoomSub').textContent   = d.sdHub && (d.sdHub.localSd || d.sdHub.hubId > 0) ? 'Respaldado en Servidor MicroSD' : 'Respaldo local en Flash';
+      $('chatRoomSub').textContent   = 'Mensajeria comunitaria Semilla';
       $('txt').placeholder = 'Mensaje para toda la malla...';
     }
 
@@ -661,7 +755,7 @@
           else if (m.st === 3) stHtml = `<span class="st-ok">&#10003;&#10003; Entregado (${m.acks})</span>`;
           else if (m.st === 4) stHtml = '<span class="st-f">&#10007; Sin vecinos</span>';
         } else {
-          stHtml = `<span>${m.sync ? 'Sync SD' : (m.hops === 0 ? 'Directo' : m.hops + ' salto(s)')}</span>`;
+          stHtml = `<span>${m.sync ? 'Respaldo' : (m.hops === 0 ? 'Directo' : m.hops + ' salto(s)')}</span>`;
         }
         return `<div class="${cls}">
           <div class="mh"><b>${m.sos ? '🚨 SOS · ' : ''}${esc(m.name)} (${esc(m.fc)})</b><span>${m.age}s</span></div>
@@ -678,7 +772,7 @@
     if (curTab === 'chat') { seenUid = d.latestUid || seenUid; $('bdg').classList.add('hidden'); }
   }
 
-  /* --- Topologia & QoS ----------------------------------------------- */
+  /* --- Topologia & QoS (SOLO ADMIN) ---------------------------------- */
   function renderTopo(d) {
     const W = 600, H = 260, cx = W / 2, cy = H / 2, pos = {};
     pos[d.id] = { x: cx, y: cy, name: d.name, me: true, st: 'online', sd: d.sdHub && d.sdHub.localSd };
@@ -741,10 +835,11 @@
     }
   }
 
-  /* --- Site-Survey Instalacion RF ------------------------------------ */
-  let lastInstReport = null;
-  function renderInstallReport(r) {
-    lastInstReport = r;
+  /* --- Site-Survey Instalacion RF (Pre-Login + Admin unificado) ------ */
+  function renderInstallTarget(ctx, r) {
+    const pre = (ctx === 'pre');
+    const id = (p, a) => $(pre ? p : a);
+
     const verdicts = [
       { cls: 'v0', col: '#ef4444', title: 'SIN ENLACE / DEMASIADO LEJOS', adv: 'Acercate al ultimo nodo o agrega un repetidor intermedio.' },
       { cls: 'v1', col: '#f59e0b', title: 'ZONA LIMITE / INESTABLE', adv: 'Retrocede 3 a 10 metros hasta ver verde.' },
@@ -752,13 +847,13 @@
       { cls: 'v3', col: '#38bdf8', title: 'SENAL EXCELENTE (MUY CERCA)', adv: 'Senal sobrada. Puedes alejarte mas para ganar cobertura.' }
     ];
     const v = verdicts[r.verdict] || verdicts[0];
-    $('instBanner').className = 'instBanner ' + v.cls;
-    $('instScore').textContent = r.score + '%'; $('instScore').style.color = v.col;
-    $('instBar').style.width = r.score + '%'; $('instBar').style.background = v.col;
-    $('instVerdict').textContent = v.title; $('instVerdict').style.color = v.col;
-    $('instAdvice').textContent = v.adv;
+    id('preInstBanner', 'instBanner').className = 'instBanner ' + v.cls;
+    const sc = id('preInstScore', 'instScore'); sc.textContent = r.score + '%'; sc.style.color = v.col;
+    const br = id('preInstBar', 'instBar'); br.style.width = r.score + '%'; br.style.background = v.col;
+    const vd = id('preInstVerdict', 'instVerdict'); vd.textContent = v.title; vd.style.color = v.col;
+    id('preInstAdvice', 'instAdvice').textContent = v.adv;
 
-    $('instKpis').innerHTML =
+    id('preInstKpis', 'instKpis').innerHTML =
       kpi(r.avgRssi > -120 ? r.avgRssi + ' dBm' : 'Sin senal', 'RSSI Medio') +
       kpi(r.pdrPct + '%', 'Fidelidad PDR', `${r.replies}/${r.samples}`) +
       kpi('±' + r.jitterDb + ' dB', 'Estabilidad') +
@@ -778,26 +873,97 @@
       const pts = hist.map((val, i) => `${((i / (hist.length - 1)) * 344 + 8).toFixed(1)},${yOf(val).toFixed(1)}`).join(' ');
       svg += `<polyline points="${pts}" fill="none" stroke="${v.col}" stroke-width="2.6" stroke-linecap="round"/>`;
     }
-    $('rfSvg').innerHTML = svg;
-    playGuideBeep(r.verdict);
+    id('preRfSvg', 'rfSvg').innerHTML = svg;
+
+    // Actualizar tarjeta de Sincronizacion Pre-Login
+    if (pre) {
+      const box = $('preSyncBox');
+      const hasHub = r.localSd || (r.sdHubId > 0);
+      const inMesh = (r.nodeCount > 1) || (r.replies > 0);
+      const synced = (r.userCount > 0) || (r.savedMsgs > 0);
+      box.classList.toggle('ok', synced || (inMesh && hasHub));
+      if (synced) {
+        $('preSyncPill').textContent = `${r.userCount} cuenta(s) OK`;
+        $('preSyncPill').className   = 'pill on';
+        $('preSyncTitle').textContent = 'Nodo sincronizado con la malla';
+        $('preSyncDesc').textContent  = `${r.nodeCount} nodo(s) en red · ${r.userCount} cuenta(s) y ${r.savedMsgs} msg(s) listos. Ya puedes iniciar sesion con tu Carnet.`;
+      } else if (inMesh) {
+        $('preSyncPill').textContent = `${r.nodeCount} nodos`;
+        $('preSyncPill').className   = 'pill ble';
+        $('preSyncTitle').textContent = hasHub ? `SD Hub #${r.sdHubId || r.nodeId} detectado` : 'Conectado a la malla';
+        $('preSyncDesc').textContent  = hasHub ? 'Pulsa "Sincronizar ahora" para traer las cuentas del Servidor MicroSD.' : 'Enlazado a la red. Crea tu primera cuenta o enciende el nodo con MicroSD.';
+      } else {
+        $('preSyncPill').textContent = 'Sin vecinos';
+        $('preSyncPill').className   = 'pill wait';
+        $('preSyncTitle').textContent = 'Buscando la malla...';
+        $('preSyncDesc').textContent  = 'Acercate a otro nodo Semilla encendido hasta que la senal cambie a verde.';
+      }
+    }
   }
 
-  async function pollInstall() { if (instRunning) try { renderInstallReport(await apiGet('/api/install')); } catch (e) {} }
-  $('btnInstToggle').onclick = async () => {
+  async function pollInstall() {
+    if (!instRunning) return;
+    try {
+      const r = await apiGet('/api/install');
+      lastInstReport = r;
+      renderInstallTarget(instContext, r);
+      playGuideBeep(r.verdict);
+    } catch (e) {}
+  }
+
+  async function refreshPreSyncOnce() {
+    if (!hasNodeLink()) return;
+    try {
+      const r = await apiGet('/api/install');
+      renderInstallTarget('pre', r);
+    } catch (e) {}
+  }
+
+  async function toggleInstall(ctx) {
     if (instRunning) { stopInstallProbe(); return; }
+    if (!hasNodeLink()) {
+      showAuthErr('Conecta primero por Bluetooth (BLE) arriba o entra por Wi-Fi a http://192.168.4.1.');
+      return;
+    }
+    showAuthErr('');
+    instContext = ctx;
     instRunning = true;
-    $('btnInstToggle').textContent = 'Detener';
-    $('btnInstToggle').classList.replace('pri', 'sos');
+    const btn = $(ctx === 'pre' ? 'preInstToggle' : 'btnInstToggle');
+    btn.textContent = 'Detener';
+    btn.classList.replace('pri', 'sos');
     await apiPost('/api/install/start', {}).catch(() => {});
     await pollInstall();
-    instTimer = setInterval(pollInstall, bleConnected ? 900 : 700);
-  };
-  $('btnAudioGuide').onclick = () => {
+    instTimer = setInterval(pollInstall, bleConnected ? 950 : 750);
+  }
+
+  $('preInstToggle').onclick = () => toggleInstall('pre');
+  $('btnInstToggle').onclick = () => toggleInstall('adm');
+
+  function toggleAudio() {
     audioGuide = !audioGuide;
-    $('btnAudioGuide').textContent = 'Audio: ' + (audioGuide ? 'ON' : 'OFF');
-    $('btnAudioGuide').classList.toggle('act', audioGuide);
+    ['preAudioGuide', 'btnAudioGuide'].forEach(id => {
+      const b = $(id);
+      if (!b) return;
+      b.textContent = 'Audio: ' + (audioGuide ? 'ON' : 'OFF');
+      b.classList.toggle('act', audioGuide);
+    });
     if (audioGuide) playGuideBeep(2);
+  }
+  $('preAudioGuide').onclick = toggleAudio;
+  $('btnAudioGuide').onclick = toggleAudio;
+
+  $('btnPreSync').onclick = async () => {
+    if (!hasNodeLink()) { showAuthErr('Conecta primero por Bluetooth BLE o Wi-Fi Semilla-X.'); return; }
+    $('btnPreSync').disabled = true;
+    $('btnPreSync').textContent = 'Sincronizando...';
+    await apiPost('/api/sync', {}).catch(() => {});
+    setTimeout(async () => {
+      await refreshPreSyncOnce();
+      $('btnPreSync').disabled = false;
+      $('btnPreSync').textContent = 'Sincronizar ahora';
+    }, 1200);
   };
+  $('btnPreGoLogin').onclick = () => setAuthMode('login');
 
   function renderDeployLog() {
     if (!deployLog.length) { $('instLogArea').innerHTML = '<div class="empty">Sin nodos fijados en esta sesion.</div>'; return; }
@@ -820,7 +986,67 @@
   };
   $('btnClearLog').onclick = () => { deployLog = []; localStorage.removeItem('semilla_deploy_log'); renderDeployLog(); };
 
-  /* --- Panel Administrador Remoto ------------------------------------ */
+  /* --- Gestion de Usuarios y Permisos (SOLO ADMIN) ------------------- */
+  function renderAdminUsers(d) {
+    const users = d.users || [];
+    $('admUserCount').textContent = `${users.length} cuenta(s)`;
+    if (!users.length) {
+      $('admUsersList').innerHTML = '<div class="empty">Aun no hay cuentas de estudiantes registradas en la red.</div>';
+      return;
+    }
+    const defs = [
+      { bit: UPERM_SENSORS,  lbl: 'Sensores' },
+      { bit: UPERM_CHAT_GEN, lbl: 'Chat General' },
+      { bit: UPERM_CHAT_TX,  lbl: 'Enviar Msgs' },
+      { bit: UPERM_CHAT_DM,  lbl: 'Privados DM' }
+    ];
+    $('admUsersList').innerHTML = users.map(u => {
+      const p = (u.perms !== undefined) ? u.perms : 0x0F;
+      const chips = defs.map(df => {
+        const on = (p & df.bit) !== 0;
+        const nextP = on ? (p & ~df.bit) : (p | df.bit);
+        return `<button class="pChip ${on ? 'on' : ''}" onclick="window._setUserPerm('${esc(u.carnet)}', ${nextP})">
+          <span>${df.lbl}</span><span class="pDot"></span>
+        </button>`;
+      }).join('');
+      return `<div class="uCard">
+        <div class="uHead">
+          <div class="uInfo">
+            <div class="uAv">${esc(initials(u.name))}</div>
+            <div>
+              <div style="font-weight:700;font-size:13.5px;color:#fff">${esc(u.name)}</div>
+              <div style="font-size:11px;color:var(--dim)">Carnet #${esc(u.carnet)}</div>
+            </div>
+          </div>
+          <button class="btn sm sos" onclick="window._delUser('${esc(u.carnet)}', '${esc(u.name)}')">Borrar</button>
+        </div>
+        <div class="uPerms">${chips}</div>
+      </div>`;
+    }).join('');
+  }
+
+  window._setUserPerm = async (carnet, newPerms) => {
+    const r = await apiPost('/api/admin/user', { carnet, perms: String(newPerms) });
+    if (r && r.ok) {
+      showAdmFeedback(`Permisos actualizados para #${carnet} en toda la red.`);
+      await poll();
+    } else {
+      showAdmFeedback((r && r.error) || 'No se pudo actualizar permisos.', true);
+    }
+  };
+
+  window._delUser = async (carnet, name) => {
+    if (!confirm(`¿Eliminar permanentemente la cuenta de ${name} (#${carnet}) de toda la red y MicroSD?`)) return;
+    const r = await apiPost('/api/admin/user', { carnet, delete: '1' });
+    if (r && r.ok) {
+      showAdmFeedback(`Cuenta #${carnet} eliminada de toda la red.`);
+      await poll();
+    } else {
+      showAdmFeedback((r && r.error) || 'No se pudo borrar la cuenta.', true);
+    }
+  };
+
+  /* --- Panel Administrador Remoto (Nodos) ---------------------------- */
   function populateAdminTargets(d) {
     const sel = $('admTarget'), prev = sel.value || '0';
     let opts = `<option value="0">Este nodo — ${esc(d.name)} (#${d.id})</option>`;
@@ -892,31 +1118,39 @@
     try {
       const d = await apiGet('/api/state');
       lastData = d;
-      $('nm').textContent    = d.name;
-      $('idLbl').textContent = `ID #${d.id}`;
-      $('upLbl').textContent = `Activo ${fmtUp(d.up)}` + (d.hasTime ? ' · Reloj OK' : '');
+      if (typeof d.myPerms === 'number') {
+        myPerms = d.myPerms;
+        applyRoleAndPermsUI();
+      }
+
+      const isAdm = isAdminSession();
+      $('nm').textContent = d.name;
 
       const inMesh = d.qos.direct > 0 || d.qos.total > 0;
       $('stPill').className = 'pill ' + (inMesh ? 'on' : 'wait');
-      $('stTxt').textContent = inMesh ? `EN MALLA · ${d.qos.total + 1} nodos` : 'BUSCANDO NODOS';
+      $('stTxt').textContent = isAdm
+        ? (inMesh ? `EN MALLA · ${d.qos.total + 1} nodos` : 'BUSCANDO NODOS')
+        : (inMesh ? 'En linea' : 'Conectando...');
 
-      $('kpis').innerHTML =
-        kpi(d.qos.total + 1, 'Nodos Red', `${d.qos.direct} directo(s)`) +
-        kpi(d.qos.avgRssi > -120 ? d.qos.avgRssi + ' dBm' : '--', 'Senal Media', d.qos.avgRssi > -120 ? rssiPct(d.qos.avgRssi) + '%' : 'Sin vecinos') +
-        kpi(d.qos.pdr + '%', 'PDR Radio', `${d.qos.relayed} relays`) +
-        kpi((d.heap / 1024 | 0) + ' KB', 'RAM Libre', d.bleConn ? 'BLE OK' : 'Wi-Fi');
-
-      renderSdBanner(d);
-      renderSensors(d);
-      renderNodes(d);
-      renderTopo(d);
-      renderQos(d);
-      renderChat(d);
-
-      if (userRole === 'admin') {
+      if (isAdm) {
+        $('idLbl').textContent = `ID #${d.id}`;
+        $('upLbl').textContent = `Activo ${fmtUp(d.up)}` + (d.hasTime ? ' · Reloj OK' : '');
+        $('kpis').innerHTML =
+          kpi(d.qos.total + 1, 'Nodos Red', `${d.qos.direct} directo(s)`) +
+          kpi(d.qos.avgRssi > -120 ? d.qos.avgRssi + ' dBm' : '--', 'Senal Media', d.qos.avgRssi > -120 ? rssiPct(d.qos.avgRssi) + '%' : 'Sin vecinos') +
+          kpi(d.qos.pdr + '%', 'PDR Radio', `${d.qos.relayed} relays`) +
+          kpi((d.heap / 1024 | 0) + ' KB', 'RAM Libre', d.bleConn ? 'BLE OK' : 'Wi-Fi');
+        renderSdBanner(d);
+        renderNodes(d);
+        renderTopo(d);
+        renderQos(d);
         populateAdminTargets(d);
         if (adminLoadedTarget === null) populateAdminForm();
+        renderAdminUsers(d);
       }
+
+      renderSensors(d);
+      renderChat(d);
     } catch (e) {
       $('stPill').className = 'pill wait';
       $('stTxt').textContent = 'Sin conexion';
@@ -957,7 +1191,7 @@
   function showApkQr() {
     const u = getApkUrl();
     $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(u);
-    $('qrCaption').textContent = 'QR descarga APK Android v3.1 (BLE Nativo)';
+    $('qrCaption').textContent = 'QR descarga APK Android v3.2 (BLE Nativo)';
   }
   function showWifiQr() {
     const ssid = $('qrSsidInp').value.trim() || 'Semilla-1';

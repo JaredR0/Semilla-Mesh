@@ -29,7 +29,7 @@ typedef struct __attribute__((packed)) {
   char     name[NODE_NAME_LEN];
   uint32_t passHash;
   uint8_t  active;
-  uint8_t  reserved;
+  uint8_t  perms;                    // UPERM_* | UPERM_EXPLICIT_BIT
 } UserAccount;
 
 typedef struct __attribute__((packed)) {
@@ -60,9 +60,12 @@ void     storageLogCsv(const StorageRecord &rec);
 bool     storageReadCsvToClient(void *webServerPtr);
 uint32_t storageFreeBytes();
 
-// Base de datos de cuentas de usuario (Carnet + Nombre + Clave)
+// Base de datos de cuentas de usuario (Carnet + Nombre + Clave + Permisos)
 uint32_t storageHashPass(const char *pass);
-bool     storageUpsertUser(const char *carnet, const char *name, uint32_t passHash, bool allowOverwrite);
+bool     storageUpsertUser(const char *carnet, const char *name, uint32_t passHash,
+                           bool allowOverwrite, uint8_t perms = UPERM_DEFAULT);
+bool     storageSetUserPerms(const char *carnet, uint8_t perms, UserAccount *outUpdated = nullptr);
+bool     storageDeleteUser(const char *carnet);
 bool     storageAuthUser(const char *carnet, const char *pass, UserAccount &outUser);
 bool     storageFindUser(const char *carnet, UserAccount &outUser);
 uint8_t  storageListUsers(UserAccount *outArr, uint8_t maxCount);

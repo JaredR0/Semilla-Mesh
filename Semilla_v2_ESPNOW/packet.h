@@ -51,6 +51,14 @@ enum QosLevel : uint8_t {
 #define POL_SIM_MODE          0x20
 #define POL_DEFAULT           (POL_CHAT_RX | POL_CHAT_TX | POL_RELAY | POL_TELEMETRY | POL_ALWAYS_ON)
 
+/* --- Permisos individuales por cuenta de usuario (Carnet) ------------ */
+#define UPERM_SENSORS         0x01   // Ver dashboard de sensores
+#define UPERM_CHAT_GEN        0x02   // Ver chat general
+#define UPERM_CHAT_TX         0x04   // Enviar mensajes (0 = solo lectura)
+#define UPERM_CHAT_DM         0x08   // Ver y enviar mensajes privados (DM)
+#define UPERM_EXPLICIT_BIT    0x80   // Indica permisos explicitos guardados
+#define UPERM_DEFAULT         (UPERM_SENSORS | UPERM_CHAT_GEN | UPERM_CHAT_TX | UPERM_CHAT_DM)
+
 /* --- Mascara de campos en PKT_ADMIN_CMD ------------------------------ */
 #define ACMD_SET_ID           0x01
 #define ACMD_SET_NAME         0x02

@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <!-- PANTALLA DE CONEXION (BLE / WI-FI) Y ACCESO -->
+  <!-- PANTALLA DE CONEXION (BLE / WI-FI), INSTALACION PRE-LOGIN Y ACCESO -->
   <div id="authScreen" class="authWrap">
     <div class="authHead">
       <div class="authLogo">
@@ -57,15 +57,16 @@
     </div>
 
     <div id="desktopBadge" class="alert info hidden">
-      <b>Monitor PC (Fase I):</b> Ingresa con tu <b>Carnet</b> o como <code>usuario</code> para monitorear el Dashboard. El Modo Admin es exclusivo desde telefono.
+      <b>Monitor PC (Fase I):</b> Ingresa con tu <b>Carnet</b> o como <code>usuario</code> para ver Sensores. El Modo Admin es exclusivo desde telefono.
     </div>
 
     <div id="authErr" class="alert err hidden"></div>
 
-    <!-- Selector iOS: Carnet / Crear Cuenta / Admin -->
-    <div class="segTabs">
+    <!-- Selector iOS: Carnet / Cuenta / Instalar (pre-login) / Admin -->
+    <div id="authSegTabs" class="segTabs">
       <div class="seg act" id="segLogin">Carnet</div>
-      <div class="seg" id="segReg">Crear Cuenta</div>
+      <div class="seg" id="segReg">Cuenta</div>
+      <div class="seg" id="segInst">Instalar</div>
       <div class="seg" id="segAdmin">Admin</div>
     </div>
 
@@ -104,7 +105,53 @@
         <button id="btnRegister" class="btn pri full">Crear Cuenta en la Malla</button>
       </div>
 
-      <!-- Form 3: Modo Administrador -->
+      <!-- Form 3: INSTALAR PRE-LOGIN (Ubicar nodo + Sincronizar con la Malla) -->
+      <div id="frmInst" class="hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px">
+          <b style="font-size:13.5px;color:#fff">Ubicar y Sincronizar Nodo</b>
+          <div style="display:flex;gap:5px">
+            <button class="btn sm pri" id="preInstToggle">Medir RF</button>
+            <button class="btn sm" id="preAudioGuide">Audio: OFF</button>
+          </div>
+        </div>
+        <p style="font-size:11.5px;color:var(--dim);margin-bottom:10px">
+          Usa esto <b>antes de iniciar sesion</b> para colocar el nodo en zona verde y sincronizar las cuentas desde el Servidor MicroSD.
+        </p>
+
+        <div id="preInstBanner" class="instBanner">
+          <div class="instScore" id="preInstScore">--%</div>
+          <div class="instMeter"><i id="preInstBar" style="width:0%;background:#38bdf8"></i></div>
+          <div class="instVerdict" id="preInstVerdict">Listo para medir</div>
+          <div class="instAdvice" id="preInstAdvice">Pulsa <b>Medir RF</b> mientras caminas con el nodo.</div>
+        </div>
+
+        <div class="kpis" id="preInstKpis"></div>
+
+        <div class="rfChartBox">
+          <div class="meta" style="justify-content:space-between;margin-bottom:4px">
+            <span><b>Senal RF en vivo</b></span>
+            <span>-62 / -76 / -85 dBm</span>
+          </div>
+          <svg id="preRfSvg" viewBox="0 0 360 110"></svg>
+        </div>
+
+        <!-- Estado de Sincronizacion con el Servidor MicroSD -->
+        <div id="preSyncBox" class="syncBox">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+            <b style="font-size:12.5px;color:#fff" id="preSyncTitle">Sincronizacion con la Red</b>
+            <span class="pill wait" id="preSyncPill">Esperando</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--dim);margin-bottom:9px" id="preSyncDesc">
+            Coloca el nodo cerca de la malla para descargar cuentas y mensajes del Servidor MicroSD.
+          </div>
+          <div style="display:flex;gap:7px">
+            <button id="btnPreSync" class="btn sm" style="flex:1">Sincronizar ahora</button>
+            <button id="btnPreGoLogin" class="btn sm pri" style="flex:1">Ir a Carnet &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Form 4: Modo Administrador -->
       <div id="frmAdmin" class="hidden">
         <div class="field">
           <label>Usuario Administrador</label>
@@ -139,7 +186,7 @@
           <div class="meta">
             <span class="pill wait" id="stPill"><span class="dot"></span><span id="stTxt">Conectando...</span></span>
             <span id="meLbl">Usuario</span>
-            <span id="idLbl">ID --</span>
+            <span id="idLbl" class="hidden">ID --</span>
           </div>
         </div>
       </div>
@@ -148,53 +195,55 @@
       </div>
     </div>
 
-    <!-- TAB 1: DASHBOARD (Enode + Google Home) -->
+    <!-- TAB 1: DASHBOARD (Sensores para Usuarios | Completo con Metricas para Admin) -->
     <div id="vDash">
-      <!-- Acciones rapidas (Google Home pattern) -->
-      <div class="qaGrid">
-        <button class="qaBtn" id="qaSync">
-          <span class="qaIco em"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
-          <span>Sync SD</span>
-        </button>
-        <button class="qaBtn" id="qaPing">
-          <span class="qaIco"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
-          <span>Ping Red</span>
-        </button>
-        <button class="qaBtn" id="qaCsv">
-          <span class="qaIco pur"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
-          <span>CSV</span>
-        </button>
-        <button class="qaBtn" id="qaQr">
-          <span class="qaIco adm"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg></span>
-          <span>QR / App</span>
-        </button>
-      </div>
-
-      <!-- Banner Servidor MicroSD con barra de capacidad -->
-      <div id="sdBanner" class="sdBanner off">
-        <div class="sdTop">
-          <div>
-            <b id="sdTitle" style="font-size:13.5px;color:#fff">Servidor de Respaldo MicroSD</b>
-            <div id="sdSub" style="font-size:11.5px;color:var(--dim);margin-top:2px">Buscando nodo servidor en la malla...</div>
-          </div>
-          <span id="sdPill" class="pill info">Buscando</span>
+      <!-- SECCION EXCLUSIVA DE ADMIN: Metricas de Red, SD Hub y Nodos -->
+      <div id="adminMetricsWrap" class="hidden">
+        <div class="qaGrid">
+          <button class="qaBtn" id="qaSync">
+            <span class="qaIco em"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
+            <span>Sync SD</span>
+          </button>
+          <button class="qaBtn" id="qaPing">
+            <span class="qaIco"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+            <span>Ping Red</span>
+          </button>
+          <button class="qaBtn" id="qaCsv">
+            <span class="qaIco pur"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+            <span>CSV</span>
+          </button>
+          <button class="qaBtn" id="qaQr">
+            <span class="qaIco adm"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg></span>
+            <span>QR / App</span>
+          </button>
         </div>
-        <div class="sdMeter"><i id="sdBar" style="width:0%"></i></div>
+
+        <div id="sdBanner" class="sdBanner off">
+          <div class="sdTop">
+            <div>
+              <b id="sdTitle" style="font-size:13.5px;color:#fff">Servidor de Respaldo MicroSD</b>
+              <div id="sdSub" style="font-size:11.5px;color:var(--dim);margin-top:2px">Buscando nodo servidor en la malla...</div>
+            </div>
+            <span id="sdPill" class="pill info">Buscando</span>
+          </div>
+          <div class="sdMeter"><i id="sdBar" style="width:0%"></i></div>
+        </div>
+
+        <div class="card">
+          <div class="ch"><h2>Metricas de la Malla</h2><span class="meta" id="upLbl"></span></div>
+          <div class="kpis" id="kpis"></div>
+        </div>
+
+        <div class="card">
+          <div class="ch"><h2>Nodos Activos</h2><span class="meta" id="nCnt"></span></div>
+          <div class="ngrid" id="nodesGrid"></div>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="ch"><h2>Estado de la Malla</h2><span class="meta" id="upLbl"></span></div>
-        <div class="kpis" id="kpis"></div>
-      </div>
-
-      <div class="card">
-        <div class="ch"><h2>Nodos Activos</h2><span class="meta" id="nCnt"></span></div>
-        <div class="ngrid" id="nodesGrid"></div>
-      </div>
-
-      <div class="card">
+      <!-- SECCION SENSORES (Visible para Carnet con permiso Sensores y para Admin) -->
+      <div class="card" id="sensorsCard">
         <div class="ch">
-          <h2>Telemetria y Sensores</h2>
+          <h2>Monitor de Sensores</h2>
           <div class="selrow" id="nodePills"></div>
         </div>
         <div id="sensArea"></div>
@@ -205,7 +254,7 @@
       </div>
     </div>
 
-    <!-- TAB 2: MODO INSTALACION (SITE-SURVEY RF) -->
+    <!-- TAB 2: MODO INSTALACION (SOLO ADMIN dentro de sesion; pre-login disponible para todos) -->
     <div id="vInstall" class="hidden">
       <div class="card">
         <div class="ch">
@@ -240,7 +289,7 @@
         </div>
       </div>
 
-      <div id="instProvisionCard" class="card hidden">
+      <div id="instProvisionCard" class="card">
         <div class="ch"><h2>Fijar este Nodo aqui</h2><span class="meta">Guarda ID y nombre en NVS</span></div>
         <div id="instSavedMsg" class="alert ok hidden"></div>
         <div class="formGrid">
@@ -256,7 +305,7 @@
       </div>
     </div>
 
-    <!-- TAB 3: RED & QoS -->
+    <!-- TAB 3: RED & QoS (SOLO ADMIN) -->
     <div id="vNet" class="hidden">
       <div class="card">
         <div class="ch"><h2>Topologia Multi-Salto</h2><span class="meta">Verde &gt;-65 &middot; Amarillo -65..-80</span></div>
@@ -273,20 +322,19 @@
       </div>
     </div>
 
-    <!-- TAB 4: CHAT GLOBAL + MENSAJES PRIVADOS (Signal / Telegram) -->
+    <!-- TAB 4: CHAT GLOBAL + MENSAJES PRIVADOS (Controlado por Permisos) -->
     <div id="vChat" class="hidden">
       <div class="card">
         <div class="ch" style="margin-bottom:8px">
-          <h2 id="chatRoomTitle">Chat General</h2>
-          <span class="meta" id="chatRoomSub">Respaldado en Servidor MicroSD</span>
+          <h2 id="chatRoomTitle">Canal General</h2>
+          <span class="meta" id="chatRoomSub">Mensajeria Semilla</span>
         </div>
 
-        <div class="chatSeg">
+        <div id="chatSegWrap" class="chatSeg">
           <div class="seg act" id="segChatAll">Canal General</div>
           <div class="seg" id="segChatDm">Privados (DM)</div>
         </div>
 
-        <!-- Tira circular de contactos para DM -->
         <div id="dmStrip" class="dmStrip"></div>
 
         <div id="chatBlocked" class="alert hidden"></div>
@@ -306,10 +354,23 @@
       </div>
     </div>
 
-    <!-- TAB 5: MODO ADMINISTRADOR -->
+    <!-- TAB 5: MODO ADMINISTRADOR (Usuarios + Nodos + Seguridad) -->
     <div id="vAdmin" class="hidden">
       <div id="admFeedback" class="alert ok hidden"></div>
 
+      <!-- GESTION DE USUARIOS: VER TODOS, PERMISOS Y BORRAR -->
+      <div class="card">
+        <div class="ch">
+          <h2>Usuarios Registrados y Permisos</h2>
+          <span class="pill on" id="admUserCount">0 cuentas</span>
+        </div>
+        <p style="font-size:11.5px;color:var(--dim);margin-bottom:10px">
+          Toca cualquier permiso para activarlo/desactivarlo en toda la red al instante, o borra una cuenta del registro.
+        </p>
+        <div id="admUsersList" class="uList"></div>
+      </div>
+
+      <!-- GESTION REMOTA DE NODOS -->
       <div class="card">
         <div class="ch">
           <h2>Gestion Remota de Nodos</h2>
@@ -356,13 +417,13 @@
   <nav id="bnav" class="bnav hidden">
     <div class="bitem act" id="tDash">
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-      <span>Inicio</span>
+      <span id="tDashLbl">Sensores</span>
     </div>
-    <div class="bitem" id="tInstall">
+    <div class="bitem hidden" id="tInstall">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>
       <span>Instalar</span>
     </div>
-    <div class="bitem" id="tNet">
+    <div class="bitem hidden" id="tNet">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><line x1="12" y1="7.5" x2="6.5" y2="16.8"/><line x1="12" y1="7.5" x2="17.5" y2="16.8"/><line x1="7.5" y1="19" x2="16.5" y2="19"/></svg>
       <span>Malla</span>
     </div>
@@ -383,7 +444,7 @@
       <h2 style="font-size:16.5px;margin-bottom:8px;color:#fff">Instalar App Semilla (iPhone &amp; Android)</h2>
       <div class="alert info" style="text-align:left;font-size:11.5px;margin-bottom:10px;line-height:1.45">
         <b>iPhone sin barras de Safari (100% sin internet):</b><br>
-        Conectate al Wi-Fi <code>Semilla-X</code> (clave <code>landivar2026</code>), abre <code>http://192.168.4.1</code> en Safari y toca <b>Compartir (&#x2B06;) &rarr; Agregar a pantalla de inicio</b>. Queda como App independiente en pantalla completa.<br><br>
+        Conectate al Wi-Fi <code>Semilla-X</code> (clave <code>landivar2026</code>), abre <code>http://192.168.4.1</code> en Safari y toca <b>Compartir (&#x2B06;) &rarr; Agregar a pantalla de inicio</b>.<br><br>
         <b>Bluetooth BLE (sin soltar Wi-Fi):</b><br>
         &bull; <b>Android:</b> instala el APK nativo abajo.<br>
         &bull; <b>iPhone:</b> abre la Web App dentro de <b>Bluefy</b> (gratis en App Store).

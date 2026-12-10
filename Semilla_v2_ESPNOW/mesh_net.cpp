@@ -637,8 +637,15 @@ static void handleIncomingFrame(const MeshFrame &rx) {
           memcpy(&u, rx.payload, sizeof(u));
           u.carnet[CARNET_LEN - 1]  = '\0';
           u.name[NODE_NAME_LEN - 1] = '\0';
-          if (u.carnet[0] && u.name[0]) {
-            storageUpsertUser(u.carnet, u.name, u.passHash, true);
+          if (u.carnet[0]) {
+            bool isAct = (u.flags & 0x0001) != 0;
+            uint8_t rawP = (uint8_t)(u.flags >> 8);
+            uint8_t perms = (rawP & UPERM_EXPLICIT_BIT) ? (rawP & 0x0F) : UPERM_DEFAULT;
+            if (!isAct) {
+              storageDeleteUser(u.carnet);
+            } else if (u.name[0]) {
+              storageUpsertUser(u.carnet, u.name, u.passHash, true, perms);
+            }
           }
         }
         break;
@@ -1104,14 +1111,16 @@ bool meshSendChat(const char *fromCarnet, const char *toCarnet,
   return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 }
 
-bool meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash) {
-  if (!carnet || !carnet[0] || !name || !name[0] || !qCmd) return false;
+bool meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash,
+                       uint8_t perms, bool active) {
+  if (!carnet || !carnet[0] || !qCmd) return false;
+  if (active && (!name || !name[0])) return false;
   NetCmd cmd = {};
   cmd.type = CMD_SEND_USER;
   strncpy(cmd.userCmd.carnet, carnet, CARNET_LEN - 1);
-  strncpy(cmd.userCmd.name,   name,   NODE_NAME_LEN - 1);
+  if (name) strncpy(cmd.userCmd.name, name, NODE_NAME_LEN - 1);
   cmd.userCmd.passHash = passHash;
-  cmd.userCmd.flags    = 1;
+  cmd.userCmd.flags    = (active ? 1U : 0U) | ((uint16_t)((perms & 0x0F) | UPERM_EXPLICIT_BIT) << 8);
   return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 }
 
@@ -1355,7 +1364,9 @@ void meshTick() {
       strncpy(u.carnet, g_hubUsers[g_hubUserIdx].carnet, CARNET_LEN - 1);
       strncpy(u.name,   g_hubUsers[g_hubUserIdx].name,   NODE_NAME_LEN - 1);
       u.passHash = g_hubUsers[g_hubUserIdx].passHash;
-      u.flags    = 1;
+      uint8_t p  = g_hubUsers[g_hubUserIdx].perms;
+      if ((p & UPERM_EXPLICIT_BIT) == 0) p = UPERM_DEFAULT | UPERM_EXPLICIT_BIT;
+      u.flags    = 1U | ((uint16_t)p << 8);
       execSendUserSync(u, g_hubSyncTarget);
       g_hubUserIdx++;
     } else if (g_hubMsgIdx < g_hubMsgTotal) {

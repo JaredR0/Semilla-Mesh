@@ -219,6 +219,15 @@ static String createSession(const char *carnet, const char *displayName,
   return String(s.token);
 }
 
+static void revokeUserSessions(const char *carnet) {
+  if (!carnet || !carnet[0]) return;
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    if (g_sessions[i].active && strcasecmp(g_sessions[i].carnet, carnet) == 0) {
+      g_sessions[i].active = false;
+    }
+  }
+}
+
 static void appendTelJson(String &j, const TelemetryPayload &d) {
   j += "{";
   j += "\"up\":"    + String(d.uptime_s);
@@ -382,6 +391,57 @@ static String dispatchApi(const String &path, const String &tok,
     return "{\"ok\":true}";
   }
 
+  /* --- Pre-Login: Modo Instalacion RF y Sincronizacion con la Malla -- */
+  if (path == "/api/sync") {
+    meshRequestHubSync();
+    return "{\"ok\":true}";
+  }
+  if (path == "/api/install/start") {
+    meshInstallSetActive(true);
+    meshRequestHubSync();
+    return "{\"ok\":true,\"active\":true}";
+  }
+  if (path == "/api/install/stop") {
+    meshInstallSetActive(false);
+    return "{\"ok\":true,\"active\":false}";
+  }
+  if (path == "/api/install") {
+    meshInstallTouch();
+    InstallReport r;
+    meshInstallGetReport(r);
+    MeshStats st;
+    meshGetStats(st);
+    String j;
+    j.reserve(460);
+    j += "{\"active\":";     j += (r.active ? "true" : "false");
+    j += ",\"samples\":"     + String(r.samples);
+    j += ",\"replies\":"     + String(r.replies);
+    j += ",\"pdrPct\":"      + String(r.pdrPct);
+    j += ",\"lastRssi\":"    + String((int)r.lastRssi);
+    j += ",\"avgRssi\":"     + String((int)r.avgRssi);
+    j += ",\"jitterDb\":"    + String(r.jitterDb);
+    j += ",\"avgRttMs\":"    + String(r.avgRttMs);
+    j += ",\"anchorId\":"    + String(r.anchorId);
+    j += ",\"anchorName\":"; appendJsonEscaped(j, r.anchorName);
+    j += ",\"anchorHops\":"  + String(r.anchorHops);
+    j += ",\"score\":"       + String(r.score);
+    j += ",\"verdict\":"     + String(r.verdict);
+    j += ",\"nodeId\":"      + String(meshMyId());
+    j += ",\"nodeCount\":"   + String((int)st.totalNodes + 1);
+    j += ",\"directNbrs\":"  + String(st.directNeighbors);
+    j += ",\"localSd\":"     + String(storageHasSd() ? "true" : "false");
+    j += ",\"sdHubId\":"     + String(meshSdHubNodeId());
+    j += ",\"userCount\":"   + String(storageUserCount());
+    j += ",\"savedMsgs\":"   + String(storageSavedMsgCount());
+    j += ",\"hist\":[";
+    for (uint8_t i = 0; i < r.histCount; i++) {
+      if (i) j += ",";
+      j += String((int)r.rssiHist[i]);
+    }
+    j += "]}";
+    return j;
+  }
+
   /* --- Verificacion de sesion para el resto de endpoints ------------- */
   SessionSlot *sess = findSession(tok);
   AuthRole role = sess ? sess->role : ROLE_NONE;
@@ -397,6 +457,20 @@ static String dispatchApi(const String &path, const String &tok,
 
   const char *myCarnet = sess ? sess->carnet      : "viewer";
   const char *myDisp   = sess ? sess->displayName : "Monitor";
+
+  // Permisos efectivos del usuario (en vivo: si Admin borro la cuenta -> 401 inmediato)
+  uint8_t myPerms = UPERM_DEFAULT;
+  if (role == ROLE_USER) {
+    UserAccount curU;
+    if (!storageFindUser(myCarnet, curU)) {
+      if (sess) sess->active = false;
+      code = 401;
+      return "{\"error\":\"Tu cuenta fue eliminada por el Administrador.\"}";
+    }
+    myPerms = (curU.perms & UPERM_EXPLICIT_BIT) ? (curU.perms & 0x0F) : UPERM_DEFAULT;
+  } else if (role == ROLE_VIEWER) {
+    myPerms = UPERM_SENSORS | UPERM_CHAT_GEN;
+  }
 
   /* --- /api/state ---------------------------------------------------- */
   if (path == "/api/state") {
@@ -439,7 +513,9 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"role\":\"";      j += (role == ROLE_ADMIN ? "admin" : role == ROLE_USER ? "user" : "viewer"); j += "\"";
     j += ",\"me\":{\"carnet\":"; appendJsonEscaped(j, myCarnet);
     j += ",\"name\":";           appendJsonEscaped(j, myDisp);
+    j += ",\"perms\":"           + String(myPerms);
     j += "}";
+    j += ",\"myPerms\":"         + String(myPerms);
     j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
     j += ",\"radio\":";       appendJsonEscaped(j, transportName());
     j += ",\"ch\":"           + String(transportChannel());
@@ -550,12 +626,14 @@ static String dispatchApi(const String &path, const String &tok,
     }
     j += "]";
 
-    // Directorio de cuentas registradas (para Mensajes Privados DM)
+    // Directorio de cuentas registradas (con permisos para Admin y DM)
     j += ",\"users\":[";
     for (uint8_t i = 0; i < userCnt; i++) {
+      uint8_t up = (usersSnap[i].perms & UPERM_EXPLICIT_BIT) ? (usersSnap[i].perms & 0x0F) : UPERM_DEFAULT;
       if (i) j += ",";
       j += "{\"carnet\":"; appendJsonEscaped(j, usersSnap[i].carnet);
       j += ",\"name\":";   appendJsonEscaped(j, usersSnap[i].name);
+      j += ",\"perms\":"   + String(up);
       j += "}";
     }
     j += "]";
@@ -572,16 +650,19 @@ static String dispatchApi(const String &path, const String &tok,
     }
     j += "]";
 
-    // Mensajes filtrados por privacidad: Generales + solo DMs propios (o todos si eres Admin)
+    // Mensajes filtrados por privacidad y permisos individuales del usuario
     j += ",\"chat\":[";
     bool firstC = true;
     for (uint8_t i = 0; i < chatCnt; i++) {
       const ChatEntry &c = chatSnap[i];
       bool isDm = (c.toCarnet[0] != '\0');
       if (isDm) {
+        if (role != ROLE_ADMIN && !(myPerms & UPERM_CHAT_DM)) continue;
         bool involved = (strcasecmp(c.fromCarnet, myCarnet) == 0 ||
                          strcasecmp(c.toCarnet,   myCarnet) == 0);
         if (!involved) continue;
+      } else {
+        if (role != ROLE_ADMIN && !(myPerms & UPERM_CHAT_GEN)) continue;
       }
       if (!firstC) j += ",";
       firstC = false;
@@ -621,14 +702,23 @@ static String dispatchApi(const String &path, const String &tok,
     txt.trim(); toCarnet.trim();
     if (!txt.length()) { code = 400; return "{\"error\":\"Mensaje vacio\"}"; }
 
+    if (role != ROLE_ADMIN) {
+      if (!(myPerms & UPERM_CHAT_TX)) {
+        code = 403;
+        return "{\"error\":\"Tu cuenta esta en modo solo lectura (sin permiso para enviar mensajes).\"}";
+      }
+      if (toCarnet.length() > 0 && !(myPerms & UPERM_CHAT_DM)) {
+        code = 403;
+        return "{\"error\":\"Tu cuenta no tiene permiso para mensajes privados (DM).\"}";
+      }
+      if (toCarnet.length() == 0 && !(myPerms & UPERM_CHAT_GEN)) {
+        code = 403;
+        return "{\"error\":\"Tu cuenta no tiene acceso al chat general.\"}";
+      }
+    }
+
     bool isSos = (sosStr == "1");
     meshSendChat(myCarnet, toCarnet.c_str(), myDisp, txt.c_str(), isSos);
-    return "{\"ok\":true}";
-  }
-
-  /* --- /api/sync (sincronizar con Nodo Servidor MicroSD) ------------- */
-  if (path == "/api/sync") {
-    meshRequestHubSync();
     return "{\"ok\":true}";
   }
 
@@ -636,43 +726,6 @@ static String dispatchApi(const String &path, const String &tok,
   if (path == "/api/ping") {
     uint16_t pid = meshTriggerPing();
     return "{\"ok\":true,\"pingId\":" + String(pid) + "}";
-  }
-
-  /* --- /api/install/* ------------------------------------------------ */
-  if (path == "/api/install/start") {
-    meshInstallSetActive(true);
-    return "{\"ok\":true,\"active\":true}";
-  }
-  if (path == "/api/install/stop") {
-    meshInstallSetActive(false);
-    return "{\"ok\":true,\"active\":false}";
-  }
-  if (path == "/api/install") {
-    meshInstallTouch();
-    InstallReport r;
-    meshInstallGetReport(r);
-    String j;
-    j.reserve(384);
-    j += "{\"active\":";     j += (r.active ? "true" : "false");
-    j += ",\"samples\":"     + String(r.samples);
-    j += ",\"replies\":"     + String(r.replies);
-    j += ",\"pdrPct\":"      + String(r.pdrPct);
-    j += ",\"lastRssi\":"    + String((int)r.lastRssi);
-    j += ",\"avgRssi\":"     + String((int)r.avgRssi);
-    j += ",\"jitterDb\":"    + String(r.jitterDb);
-    j += ",\"avgRttMs\":"    + String(r.avgRttMs);
-    j += ",\"anchorId\":"    + String(r.anchorId);
-    j += ",\"anchorName\":"; appendJsonEscaped(j, r.anchorName);
-    j += ",\"anchorHops\":"  + String(r.anchorHops);
-    j += ",\"score\":"       + String(r.score);
-    j += ",\"verdict\":"     + String(r.verdict);
-    j += ",\"hist\":[";
-    for (uint8_t i = 0; i < r.histCount; i++) {
-      if (i) j += ",";
-      j += String((int)r.rssiHist[i]);
-    }
-    j += "]}";
-    return j;
   }
 
   /* --- /api/time ----------------------------------------------------- */
@@ -733,6 +786,36 @@ static String dispatchApi(const String &path, const String &tok,
                          vp.length() >= 4 ? vp.c_str() : nullptr,
                          rLog);
     return "{\"ok\":true}";
+  }
+
+  /* --- /api/admin/user (Permisos individuales o Borrar cuenta) ------- */
+  if (path == "/api/admin/user") {
+    if (role < ROLE_ADMIN) { code = 403; return "{\"error\":\"Requiere Modo Administrador\"}"; }
+    String carnet, delStr, permsStr;
+    getFormParam(body, "carnet", carnet);
+    getFormParam(body, "delete", delStr);
+    getFormParam(body, "perms",  permsStr);
+    carnet.trim();
+    if (!carnet.length()) { code = 400; return "{\"error\":\"Falta carnet\"}"; }
+
+    if (delStr == "1") {
+      if (!storageDeleteUser(carnet.c_str())) {
+        code = 404;
+        return "{\"error\":\"Cuenta no encontrada\"}";
+      }
+      revokeUserSessions(carnet.c_str());
+      meshBroadcastUser(carnet.c_str(), "", 0, 0, false);
+      return "{\"ok\":true,\"deleted\":true}";
+    }
+
+    uint8_t perms = (uint8_t)(permsStr.toInt() & 0x0F);
+    UserAccount updated;
+    if (!storageSetUserPerms(carnet.c_str(), perms, &updated)) {
+      code = 404;
+      return "{\"error\":\"Cuenta no encontrada\"}";
+    }
+    meshBroadcastUser(updated.carnet, updated.name, updated.passHash, perms, true);
+    return "{\"ok\":true,\"perms\":" + String(perms) + "}";
   }
 
   code = 404;
@@ -817,6 +900,7 @@ void webBegin() {
   server.on("/api/time",          HTTP_POST, []() { handleApiRoute("/api/time"); });
   server.on("/api/admin/node",    HTTP_POST, []() { handleApiRoute("/api/admin/node"); });
   server.on("/api/admin/auth",    HTTP_POST, []() { handleApiRoute("/api/admin/auth"); });
+  server.on("/api/admin/user",    HTTP_POST, []() { handleApiRoute("/api/admin/user"); });
   server.on("/api/csv",           HTTP_GET,  handleCsv);
 
   server.on("/generate_204",        handleCaptiveRedirect);
