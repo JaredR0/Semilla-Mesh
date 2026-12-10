@@ -54,6 +54,7 @@
   let lastInstReport = null;
 
   let adminLoadedTarget = null;
+  let rfEnv = localStorage.getItem('semilla_rf_env') || 'indoor'; // 'indoor' (n=3.1) | 'open' (n=2.2)
   let deployLog = JSON.parse(localStorage.getItem('semilla_deploy_log') || '[]');
 
   /* --- Puente Bluetooth BLE ------------------------------------------ */
@@ -216,6 +217,21 @@
     $('desktopBadge').classList.remove('hidden');
     $('segAdmin').classList.add('hidden');
     $('authSegTabs').classList.add('cols3');
+    $('lblLoginCarnet').textContent = 'Carnet (max 7 digitos) o "usuario"';
+    $('inpCarnet').removeAttribute('inputmode');
+    $('inpCarnet').setAttribute('maxlength', '13');
+  }
+
+  /* --- Validaciones en tiempo real: Carnet (solo numeros <=7) y Nombre (solo letras) */
+  const cleanDigits = v => String(v || '').replace(/\D/g, '').slice(0, 7);
+  const cleanLetters = v => String(v || '').replace(/[^A-Za-z\u00C0-\u00FF ]/g, '').slice(0, 15);
+  const isLettersOnly = v => /^[A-Za-z\u00C0-\u00FF ]{2,15}$/.test(v) && /[A-Za-z\u00C0-\u00FF]/.test(v);
+
+  $('regCarnet').addEventListener('input', e => { e.target.value = cleanDigits(e.target.value); });
+  $('regName').addEventListener('input',   e => { e.target.value = cleanLetters(e.target.value); });
+  $('inpLoginName').addEventListener('input', e => { e.target.value = cleanLetters(e.target.value); });
+  if (!IS_DESKTOP) {
+    $('inpCarnet').addEventListener('input', e => { e.target.value = cleanDigits(e.target.value); });
   }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -415,8 +431,18 @@
   }
 
   $('btnLogin').onclick = async () => {
+    const u = $('inpCarnet').value.trim();
+    const nm = $('inpLoginName').value.trim();
+    if (!IS_DESKTOP && !/^\d{4,7}$/.test(u)) {
+      showAuthErr('El carnet solo debe contener numeros (4 a 7 digitos).');
+      return;
+    }
+    if (nm && !isLettersOnly(nm)) {
+      showAuthErr('El nombre solo debe contener letras y espacios.');
+      return;
+    }
     $('btnLogin').disabled = true;
-    await runLogin($('inpCarnet').value.trim(), $('inpPass').value, $('inpLoginName').value.trim());
+    await runLogin(u, $('inpPass').value, nm);
     $('btnLogin').disabled = false;
   };
 
@@ -432,13 +458,26 @@
       showAuthErr('Conecta primero por Bluetooth (BLE) arriba o entra por http://192.168.4.1.');
       return;
     }
+    const c = cleanDigits($('regCarnet').value.trim());
+    const n = cleanLetters($('regName').value.trim()).trim();
+    const p = $('regPass').value;
+    $('regCarnet').value = c;
+    $('regName').value = n;
+    if (!/^\d{4,7}$/.test(c)) {
+      showAuthErr('El carnet solo permite numeros (entre 4 y 7 digitos).');
+      return;
+    }
+    if (!isLettersOnly(n)) {
+      showAuthErr('El nombre solo permite letras y espacios (sin numeros ni simbolos).');
+      return;
+    }
+    if (p.length < 4) {
+      showAuthErr('La contrasena debe tener al menos 4 caracteres.');
+      return;
+    }
     $('btnRegister').disabled = true;
     try {
-      const r = await apiPost('/api/register', {
-        carnet: $('regCarnet').value.trim(),
-        name: $('regName').value.trim(),
-        p: $('regPass').value
-      });
+      const r = await apiPost('/api/register', { carnet: c, name: n, p });
       if (r && r.ok && r.token) {
         token = r.token;
         await enterApp(r);
@@ -485,6 +524,33 @@
   const rssiPct = r => r <= -100 ? 0 : r >= -45 ? 100 : Math.round((r + 100) * 100 / 55);
   const kpi = (v, l, s = '') => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const initials = name => (name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+
+  // Estimacion de distancia entre nodos (Modelo Log-Distance Path Loss: d = 10^((P1m - RSSI)/(10*n)))
+  function estMeters(rssi) {
+    if (rssi === undefined || rssi === null || rssi <= -115) return '--';
+    const tx1m = -40; // RSSI calibrado a 1 m (ESP32-S3 +19.5 dBm antena PCB)
+    const n = (rfEnv === 'open') ? 2.2 : 3.1; // 2.2 campo abierto | 3.1 interiores/paredes
+    const d = Math.pow(10, (tx1m - rssi) / (10 * n));
+    if (d < 1) return '<1 m';
+    if (d < 10) return `~${d.toFixed(1)} m`;
+    return `~${Math.round(d)} m`;
+  }
+
+  function updateRfEnvBtn() {
+    const b = $('btnRfEnv');
+    if (b) b.textContent = (rfEnv === 'open') ? 'Entorno: Abierto' : 'Entorno: Paredes';
+  }
+  updateRfEnvBtn();
+  $('btnRfEnv').onclick = () => {
+    rfEnv = (rfEnv === 'open') ? 'indoor' : 'open';
+    localStorage.setItem('semilla_rf_env', rfEnv);
+    updateRfEnvBtn();
+    if (lastData && isAdminSession()) {
+      renderNodes(lastData);
+      renderTopo(lastData);
+      renderQos(lastData);
+    }
+  };
 
   function sigBars(r) {
     const n = r > -60 ? 4 : r > -72 ? 3 : r > -84 ? 2 : r > -95 ? 1 : 0;
@@ -621,7 +687,12 @@
     }
     $('nodesGrid').innerHTML = d.nodes.map(n => {
       const hopTxt = n.direct ? 'Directo' : `${n.hops} salto(s) via #${n.via}`;
-      const ch = [`<span class="chip hop">${hopTxt}</span>`, `<span class="chip"><b>${n.rssi}</b> dBm</span>`];
+      const distTxt = estMeters(n.rssi);
+      const ch = [
+        `<span class="chip hop">${hopTxt}</span>`,
+        `<span class="chip"><b>${n.rssi}</b> dBm</span>`,
+        `<span class="chip" style="color:#a7f3d0"><b>${distTxt}</b></span>`
+      ];
       if (n.hasSd) ch.push('<span class="chip sd">Servidor SD</span>');
       ch.push(policyChips(n.policy, n.schedStart, n.schedEnd));
       return `<div class="ncard ${selNode === n.id ? 'sel' : ''}" onclick="window._pickNode(${n.id})">
@@ -796,8 +867,9 @@
       const mx = (pos[a].x + pos[b].x) / 2, my = (pos[a].y + pos[b].y) / 2;
       edges += `<line x1="${pos[a].x}" y1="${pos[a].y}" x2="${pos[b].x}" y2="${pos[b].y}" stroke="${col}" stroke-width="${dashed ? 2 : 2.6}" ${dashed ? 'stroke-dasharray="5,4"' : ''} opacity="0.85"/>`;
       if (rssi > -120) {
-        edges += `<rect x="${mx - 23}" y="${my - 9}" width="46" height="16" rx="4" fill="#05080f" opacity="0.9"/>
-          <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="${col}" font-size="10" font-weight="700">${rssi}dBm</text>`;
+        const lbl = `${rssi}dBm · ${estMeters(rssi)}`;
+        edges += `<rect x="${mx - 40}" y="${my - 9}" width="80" height="16" rx="4" fill="#05080f" opacity="0.92"/>
+          <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="${col}" font-size="9.5" font-weight="700">${lbl}</text>`;
       }
     };
     d.nodes.forEach(n => {
@@ -824,13 +896,13 @@
       <div class="qbox q2"><div class="qt">QoS 2 · Sensores</div><div class="qv">TX ${q.txNorm} / RX ${q.rxNorm}</div></div>`;
     $('qosKpis').innerHTML =
       kpi(q.pdr + '%', 'PDR Fisico', `${q.txOk} OK / ${q.txFail} Fail`) +
-      kpi(q.relayed, 'Reenviados', 'Multi-hop') +
-      kpi(`${q.ackRx}/${q.ackTx}`, 'ACKs RX/TX', 'Confirmados') +
+      kpi(q.crypto || 'AES-256-GCM', 'Cifrado Red', `${q.authFail || 0} rechazados`) +
+      kpi(`${q.ackRx}/${q.ackTx}`, 'ACKs RX/TX', `${q.relayed} relays`) +
       kpi(d.pending, 'Buffer', `Replayed: ${q.rep}`);
 
     if (d.pings && d.pings.length) {
-      $('pingArea').innerHTML = `<table class="tbl"><thead><tr><th>Nodo</th><th>RTT</th><th>Saltos</th><th>Senal</th></tr></thead><tbody>` +
-        d.pings.map(p => `<tr><td><b>${esc(p.name)}</b> (#${p.id})</td><td><b>${p.rtt} ms</b></td><td>${p.hops === 0 ? 'Directo' : p.hops + ' salto(s)'}</td><td>${p.rssi} dBm</td></tr>`).join('') +
+      $('pingArea').innerHTML = `<table class="tbl"><thead><tr><th>Nodo</th><th>RTT</th><th>Dist. est.</th><th>Senal</th></tr></thead><tbody>` +
+        d.pings.map(p => `<tr><td><b>${esc(p.name)}</b> (#${p.id})</td><td><b>${p.rtt} ms</b></td><td><b>${estMeters(p.rssi)}</b></td><td>${p.rssi} dBm</td></tr>`).join('') +
         `</tbody></table>`;
     }
   }
@@ -875,28 +947,32 @@
     }
     id('preRfSvg', 'rfSvg').innerHTML = svg;
 
-    // Actualizar tarjeta de Sincronizacion Pre-Login
+    // Actualizar tarjeta de Auto-Sincronizacion Pre-Login (100% automatica al estabilizarse)
     if (pre) {
       const box = $('preSyncBox');
-      const hasHub = r.localSd || (r.sdHubId > 0);
-      const inMesh = (r.nodeCount > 1) || (r.replies > 0);
-      const synced = (r.userCount > 0) || (r.savedMsgs > 0);
-      box.classList.toggle('ok', synced || (inMesh && hasHub));
-      if (synced) {
-        $('preSyncPill').textContent = `${r.userCount} cuenta(s) OK`;
-        $('preSyncPill').className   = 'pill on';
-        $('preSyncTitle').textContent = 'Nodo sincronizado con la malla';
-        $('preSyncDesc').textContent  = `${r.nodeCount} nodo(s) en red · ${r.userCount} cuenta(s) y ${r.savedMsgs} msg(s) listos. Ya puedes iniciar sesion con tu Carnet.`;
-      } else if (inMesh) {
-        $('preSyncPill').textContent = `${r.nodeCount} nodos`;
-        $('preSyncPill').className   = 'pill ble';
-        $('preSyncTitle').textContent = hasHub ? `SD Hub #${r.sdHubId || r.nodeId} detectado` : 'Conectado a la malla';
-        $('preSyncDesc').textContent  = hasHub ? 'Pulsa "Sincronizar ahora" para traer las cuentas del Servidor MicroSD.' : 'Enlazado a la red. Crea tu primera cuenta o enciende el nodo con MicroSD.';
+      const stable = (r.verdict >= 2) || (r.replies >= 3 && r.pdrPct >= 80);
+      const synced = !!(r.synced || r.localSd || r.userCount > 0 || r.savedMsgs > 0);
+      box.classList.toggle('ok', synced || stable);
+      if (synced && stable) {
+        $('preSyncPill').textContent  = '✔ Sincronizado';
+        $('preSyncPill').className    = 'pill on';
+        $('preSyncTitle').textContent = 'Sincronizado con la red';
+        $('preSyncDesc').textContent  = `Punto estable (${estMeters(r.avgRssi)} de ${esc(r.anchorName)}) · ${r.nodeCount} nodo(s) · ${r.userCount} cuenta(s) listas. Ya puedes entrar con tu Carnet.`;
+      } else if (synced) {
+        $('preSyncPill').textContent  = '✔ Sincronizado';
+        $('preSyncPill').className    = 'pill on';
+        $('preSyncTitle').textContent = 'Sincronizado con la red';
+        $('preSyncDesc').textContent  = `${r.nodeCount} nodo(s) en red · ${r.userCount} cuenta(s) sincronizadas. Ya puedes iniciar sesion.`;
+      } else if (stable) {
+        $('preSyncPill').textContent  = 'Sincronizando...';
+        $('preSyncPill').className    = 'pill ble';
+        $('preSyncTitle').textContent = 'Punto estable alcanzado';
+        $('preSyncDesc').textContent  = `Enlace optimo (${estMeters(r.avgRssi)}). Descargando cuentas y respaldo automaticamente...`;
       } else {
-        $('preSyncPill').textContent = 'Sin vecinos';
-        $('preSyncPill').className   = 'pill wait';
-        $('preSyncTitle').textContent = 'Buscando la malla...';
-        $('preSyncDesc').textContent  = 'Acercate a otro nodo Semilla encendido hasta que la senal cambie a verde.';
+        $('preSyncPill').textContent  = 'Esperando enlace';
+        $('preSyncPill').className    = 'pill wait';
+        $('preSyncTitle').textContent = 'Auto-Sincronizacion en espera';
+        $('preSyncDesc').textContent  = 'Camina hasta ver zona verde (OPTIMO) para sincronizar automaticamente con la malla.';
       }
     }
   }
@@ -952,17 +1028,6 @@
   $('preAudioGuide').onclick = toggleAudio;
   $('btnAudioGuide').onclick = toggleAudio;
 
-  $('btnPreSync').onclick = async () => {
-    if (!hasNodeLink()) { showAuthErr('Conecta primero por Bluetooth BLE o Wi-Fi Semilla-X.'); return; }
-    $('btnPreSync').disabled = true;
-    $('btnPreSync').textContent = 'Sincronizando...';
-    await apiPost('/api/sync', {}).catch(() => {});
-    setTimeout(async () => {
-      await refreshPreSyncOnce();
-      $('btnPreSync').disabled = false;
-      $('btnPreSync').textContent = 'Sincronizar ahora';
-    }, 1200);
-  };
   $('btnPreGoLogin').onclick = () => setAuthMode('login');
 
   function renderDeployLog() {
@@ -1111,6 +1176,41 @@
     const r = await apiPost('/api/admin/auth', p);
     $('secAdminPass').value = ''; $('secUserPass').value = '';
     showAdmFeedback(r.ok ? 'Seguridad guardada.' : (r.error || 'Error'), !r.ok);
+  };
+
+  $('btnOtaUpload').onclick = async () => {
+    if (bleConnected) {
+      showAdmFeedback('La actualizacion OTA protegida requiere conexion por Wi-Fi Local (http://192.168.4.1).', true);
+      return;
+    }
+    const pass = $('otaPass').value;
+    const file = $('otaFile').files && $('otaFile').files[0];
+    if (!pass || !file) {
+      showAdmFeedback('Ingresa tu contrasena Admin y selecciona el archivo .bin.', true);
+      return;
+    }
+    $('btnOtaUpload').disabled = true;
+    $('btnOtaUpload').textContent = 'Verificando y subiendo...';
+    try {
+      const fd = new FormData();
+      fd.append('firmware', file, file.name);
+      const res = await fetch(`${baseUrl}/api/admin/ota?pass=${encodeURIComponent(pass)}`, {
+        method: 'POST',
+        headers: token ? { 'X-Auth-Token': token } : {},
+        body: fd
+      });
+      const r = await res.json().catch(() => ({ error: 'Error HTTP ' + res.status }));
+      if (r.ok) {
+        showAdmFeedback('Firmware actualizado con exito. El ESP32-S3 se esta reiniciando...');
+        $('otaPass').value = ''; $('otaFile').value = '';
+      } else {
+        showAdmFeedback(r.error || 'Actualizacion rechazada.', true);
+      }
+    } catch (e) {
+      showAdmFeedback('Error de red al subir el firmware.', true);
+    }
+    $('btnOtaUpload').disabled = false;
+    $('btnOtaUpload').textContent = 'Subir Firmware Protegido';
   };
 
   /* --- Polling principal --------------------------------------------- */

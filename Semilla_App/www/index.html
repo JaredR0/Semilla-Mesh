@@ -74,11 +74,11 @@
       <!-- Form 1: Login Estudiante -->
       <div id="frmLogin">
         <div class="field">
-          <label>Numero de Carnet (o usuario)</label>
-          <input id="inpCarnet" class="inp" placeholder="Ej: 1045222" autocomplete="username">
+          <label id="lblLoginCarnet">Numero de Carnet (solo numeros, max 7)</label>
+          <input id="inpCarnet" class="inp" maxlength="7" inputmode="numeric" pattern="[0-9]*" placeholder="Ej: 1045222" autocomplete="username">
         </div>
         <div class="field">
-          <label>Nombre para mostrar (opcional)</label>
+          <label>Nombre (solo letras, opcional)</label>
           <input id="inpLoginName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
         </div>
         <div class="field">
@@ -91,11 +91,11 @@
       <!-- Form 2: Crear Cuenta (guardada en Servidor MicroSD) -->
       <div id="frmReg" class="hidden">
         <div class="field">
-          <label>Numero de Carnet</label>
-          <input id="regCarnet" class="inp" maxlength="13" placeholder="Ej: 1045222">
+          <label>Numero de Carnet (solo numeros, max 7 digitos)</label>
+          <input id="regCarnet" class="inp" maxlength="7" inputmode="numeric" pattern="[0-9]*" placeholder="Ej: 1045222">
         </div>
         <div class="field">
-          <label>Nombre / Alias</label>
+          <label>Nombre (solo letras)</label>
           <input id="regName" class="inp" maxlength="15" placeholder="Ej: Jared Ruiz">
         </div>
         <div class="field">
@@ -105,17 +105,17 @@
         <button id="btnRegister" class="btn pri full">Crear Cuenta en la Malla</button>
       </div>
 
-      <!-- Form 3: INSTALAR PRE-LOGIN (Ubicar nodo + Sincronizar con la Malla) -->
+      <!-- Form 3: INSTALAR PRE-LOGIN (Ubicar nodo + Auto-Sincronizacion) -->
       <div id="frmInst" class="hidden">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px">
-          <b style="font-size:13.5px;color:#fff">Ubicar y Sincronizar Nodo</b>
+          <b style="font-size:13.5px;color:#fff">Ubicar y Auto-Sincronizar Nodo</b>
           <div style="display:flex;gap:5px">
             <button class="btn sm pri" id="preInstToggle">Medir RF</button>
             <button class="btn sm" id="preAudioGuide">Audio: OFF</button>
           </div>
         </div>
         <p style="font-size:11.5px;color:var(--dim);margin-bottom:10px">
-          Usa esto <b>antes de iniciar sesion</b> para colocar el nodo en zona verde y sincronizar las cuentas desde el Servidor MicroSD.
+          Camina con el nodo hasta ver <b>zona verde</b>. Al estabilizarse el enlace, el nodo se <b>sincronizara automaticamente</b> con la red y el Servidor MicroSD.
         </p>
 
         <div id="preInstBanner" class="instBanner">
@@ -135,19 +135,16 @@
           <svg id="preRfSvg" viewBox="0 0 360 110"></svg>
         </div>
 
-        <!-- Estado de Sincronizacion con el Servidor MicroSD -->
+        <!-- Estado de Auto-Sincronizacion (sin boton manual) -->
         <div id="preSyncBox" class="syncBox">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-            <b style="font-size:12.5px;color:#fff" id="preSyncTitle">Sincronizacion con la Red</b>
-            <span class="pill wait" id="preSyncPill">Esperando</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px">
+            <b style="font-size:12.5px;color:#fff" id="preSyncTitle">Auto-Sincronizacion con la Red</b>
+            <span class="pill wait" id="preSyncPill">Esperando enlace</span>
           </div>
           <div style="font-size:11.5px;color:var(--dim);margin-bottom:9px" id="preSyncDesc">
-            Coloca el nodo cerca de la malla para descargar cuentas y mensajes del Servidor MicroSD.
+            Lleva el nodo a un punto estable (verde) para sincronizar cuentas y mensajes automaticamente.
           </div>
-          <div style="display:flex;gap:7px">
-            <button id="btnPreSync" class="btn sm" style="flex:1">Sincronizar ahora</button>
-            <button id="btnPreGoLogin" class="btn sm pri" style="flex:1">Ir a Carnet &rarr;</button>
-          </div>
+          <button id="btnPreGoLogin" class="btn sm pri full">Ir a Carnet &rarr;</button>
         </div>
       </div>
 
@@ -235,7 +232,13 @@
         </div>
 
         <div class="card">
-          <div class="ch"><h2>Nodos Activos</h2><span class="meta" id="nCnt"></span></div>
+          <div class="ch">
+            <h2>Nodos Activos y Distancia Estimada</h2>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="btn sm" id="btnRfEnv">Entorno: Paredes</button>
+              <span class="meta" id="nCnt"></span>
+            </div>
+          </div>
           <div class="ngrid" id="nodesGrid"></div>
         </div>
       </div>
@@ -399,7 +402,7 @@
       </div>
 
       <div class="card">
-        <div class="ch"><h2>Seguridad del Nodo</h2></div>
+        <div class="ch"><h2>Seguridad del Nodo y Firmware (OTA)</h2><span class="pill on">AES-256-GCM</span></div>
         <div class="formGrid">
           <div class="field"><label>Nueva Clave Admin</label><input id="secAdminPass" class="inp" type="password" placeholder="Min 4 caracteres"></div>
           <div class="field"><label>Nueva Clave Monitor</label><input id="secUserPass" class="inp" type="password" placeholder="Min 4 caracteres"></div>
@@ -408,7 +411,17 @@
           <div><strong>Exigir Login Obligatorio</strong><span>Protege dashboard y mensajes</span></div>
           <label class="sw"><input type="checkbox" id="secReqLogin" checked><i></i></label>
         </div>
-        <button class="btn pri full" id="btnSaveAuth">Guardar Seguridad</button>
+        <button class="btn pri full" id="btnSaveAuth" style="margin-bottom:14px">Guardar Seguridad</button>
+
+        <div style="border-top:1px solid var(--line);padding-top:12px">
+          <b style="font-size:13px;color:#fff;display:block;margin-bottom:4px">Actualizacion de Firmware Protegida (OTA)</b>
+          <p style="font-size:11px;color:var(--dim);margin-bottom:9px">
+            Exige confirmar tu clave de Administrador para subir un nuevo binario <code>.bin</code> por Wi-Fi Local. Para bloqueo fisico USB permanente en produccion ver guia eFuses (Flash Encryption + Secure Boot v2).
+          </p>
+          <div class="field"><label>Confirmar Clave Admin</label><input id="otaPass" class="inp" type="password" placeholder="Contrasena Admin"></div>
+          <div class="field"><label>Archivo Firmware (.bin)</label><input id="otaFile" class="inp" type="file" accept=".bin"></div>
+          <button class="btn adm full" id="btnOtaUpload">Subir Firmware Protegido</button>
+        </div>
       </div>
     </div>
   </div>

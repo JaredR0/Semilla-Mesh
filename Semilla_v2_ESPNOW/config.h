@@ -1,6 +1,6 @@
 /* =====================================================================
- *  config.h  —  Configuracion general — Semilla v3.0
- *  ESP-NOW QoS Mesh + Bluetooth BLE + Servidor MicroSD 32GB + Cuentas/DM
+ *  config.h  —  Configuracion general — Semilla v3.3
+ *  ESP-NOW QoS + Cifrado AES-256-GCM + BLE + MicroSD Hub + Validaciones
  *  Universidad Rafael Landivar — Evolucion Post-CONESCAPAN 2026
  * ===================================================================== */
 #pragma once
@@ -12,11 +12,21 @@
 #define NODE_NAME_DEFAULT       ""     // "" -> "Semilla-<ID>"
 
 /* ---------------------------------------------------------------------
- * 2. SEGURIDAD Y AUTENTICACION
+ * 2. SEGURIDAD, CIFRADO INALAMBRICO Y VALIDACIONES (v3.3)
+ *    - Cifrado de malla: AES-256-GCM + Token TRNG unico por cada paquete
  *    - Modo Administrador: usuario "Admin", contrasena "Landivar2026"
- *    - Usuarios/Estudiantes: se registran con Carnet + Nombre + Clave
- *      (almacenados en el Nodo Servidor MicroSD 32GB y replicados en malla)
+ *    - Carnet: estrictamente numerico (max 7 digitos)
+ *    - Nombre: solo letras y espacios
+ *    - Anti fuerza bruta: bloqueo temporal tras 5 intentos fallidos
+ *    - Actualizacion OTA protegida por clave Admin
  * ------------------------------------------------------------------- */
+#define ENABLE_MESH_CRYPTO      1
+#define MESH_NET_PSK            "Semilla-URL-CONESCAPAN-2026-AES256#v33"
+#define CARNET_MAX_DIGITS       7
+#define LOGIN_MAX_FAILS         5
+#define LOGIN_LOCKOUT_MS        30000UL
+#define ENABLE_ADMIN_OTA        1
+
 #define DEFAULT_ADMIN_USER      "Admin"
 #define DEFAULT_ADMIN_PASS      "Landivar2026"
 #define DEFAULT_VIEWER_USER     "usuario"

@@ -94,13 +94,14 @@ jobs:
       - name: Publish Semilla-App.apk to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0-latest
-          name: Semilla App v3.0 (BLE + Servidor SD + Mensajes Privados)
+          tag_name: v3.3-latest
+          name: Semilla App v3.3 (AES-256-GCM + BLE + Auto-Sync + Permisos)
           body: |
-            Instalador oficial de **Semilla Mesh v3.0** para Android.
-            - **Conexión directa por Bluetooth BLE** sin desconectarte de tu Wi-Fi ni perder internet!
-            - **Cuentas por Carnet y Nombre** + **Mensajes Privados (DM)** respaldados en el Nodo Servidor MicroSD 32 GB.
-            - **Modo Administrador:** usuario `Admin` / contraseña `Landivar2026`.
-            - En **iPhone (iOS)**: abre `https://jaredr0.github.io/Semilla-Mesh/` en el navegador gratuito **Bluefy** para conectar por Bluetooth BLE sin cambiar Wi-Fi, o entra directo a `http://192.168.4.1` en Safari 100% sin internet.
+            Instalador oficial de **Semilla Mesh v3.3** para Android.
+            - **Cifrado de red AES-256-GCM + Token TRNG único por paquete** (100 % cifrado en el aire).
+            - **Bluetooth BLE** sin desconectarte de tu Wi-Fi + **Servidor MicroSD** (`SD_MMC 38/39/40`).
+            - **Modo Instalar pre-login** con **auto-sincronización** al llegar a punto estable.
+            - **Validaciones estrictas** (carnet solo números máx. 7 dígitos, nombre solo letras, aviso de cuenta duplicada).
+            - **Admin (`Admin` / `Landivar2026`):** distancia estimada en metros entre nodos, gestión de usuarios/permisos/borrado y actualización OTA protegida.
           files: Semilla_App/Semilla-App.apk
           make_latest: true

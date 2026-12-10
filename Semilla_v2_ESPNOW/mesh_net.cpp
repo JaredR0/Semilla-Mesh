@@ -8,6 +8,7 @@
 #include "storage.h"
 #include "sensors.h"
 #include "i2c_plugplay.h"
+#include "crypto_mesh.h"
 
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -646,6 +647,7 @@ static void handleIncomingFrame(const MeshFrame &rx) {
             } else if (u.name[0]) {
               storageUpsertUser(u.carnet, u.name, u.passHash, true, perms);
             }
+            g_syncedOnce = true;
           }
         }
         break;
@@ -1035,6 +1037,10 @@ void meshInitIdentity() {
 }
 
 bool meshBegin() {
+#if ENABLE_MESH_CRYPTO
+  cryptoMeshInit();
+#endif
+  if (storageHasSd()) g_syncedOnce = true;
   qRxRaw            = xQueueCreate(20, sizeof(RawRxItem));
   qCmd              = xQueueCreate(8,  sizeof(NetCmd));
   qTx[QOS_CRITICAL] = xQueueCreate(6,  sizeof(MeshFrame));
@@ -1131,6 +1137,10 @@ bool meshRequestHubSync() {
   return xQueueSend(qCmd, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 }
 
+bool meshIsSynced() {
+  return g_syncedOnce || storageHasSd();
+}
+
 uint8_t meshSdHubNodeId() {
   if (storageHasSd()) return g_myId;
   return g_sdHubId;
@@ -1187,15 +1197,25 @@ void meshTick() {
     else if (cmd.type == CMD_SEND_SYNC_REQ) execSendSyncReq();
   }
 
-  // 1. Tramas entrantes
+  // 1. Tramas entrantes (descifrado + verificacion AES-256-GCM)
   RawRxItem raw;
   uint8_t rxGuard = 0;
   while (qRxRaw && xQueueReceive(qRxRaw, &raw, 0) == pdTRUE && ++rxGuard <= 8) {
     MeshFrame rx = {};
+#if ENABLE_MESH_CRYPTO
+    if (!cryptoMeshOpen(raw.data, raw.len, rx)) {
+      if (xSemaphoreTake(muxNet, pdMS_TO_TICKS(30)) == pdTRUE) {
+        g_stats.authFailed++;
+        xSemaphoreGive(muxNet);
+      }
+      continue;
+    }
+#else
     memcpy(&rx.hdr, raw.data, sizeof(MeshHeader));
     rx.payloadLen = (raw.len > sizeof(MeshHeader)) ? (uint16_t)(raw.len - sizeof(MeshHeader)) : 0;
     if (rx.payloadLen > MAX_PAYLOAD_LEN) rx.payloadLen = MAX_PAYLOAD_LEN;
     if (rx.payloadLen > 0) memcpy(rx.payload, raw.data + sizeof(MeshHeader), rx.payloadLen);
+#endif
     rx.rxRssi = raw.rssi;
     handleIncomingFrame(rx);
   }
@@ -1248,15 +1268,22 @@ void meshTick() {
     for (uint8_t q = 0; q < 3; q++) {
       if (qTx[q] && xQueueReceive(qTx[q], &out, 0) == pdTRUE) {
         uint8_t wire[250];
-        size_t totalLen = sizeof(MeshHeader) + out.payloadLen;
+        size_t totalLen = 0;
+#if ENABLE_MESH_CRYPTO
+        totalLen = cryptoMeshSeal(out, wire, sizeof(wire));
+#else
+        totalLen = sizeof(MeshHeader) + out.payloadLen;
         if (totalLen <= sizeof(wire)) {
           memcpy(wire, &out.hdr, sizeof(MeshHeader));
           if (out.payloadLen > 0) memcpy(wire + sizeof(MeshHeader), out.payload, out.payloadLen);
-          if (transportBroadcast(wire, totalLen)) {
-            if (xSemaphoreTake(muxNet, pdMS_TO_TICKS(30)) == pdTRUE) {
-              g_stats.txByQos[q]++;
-              xSemaphoreGive(muxNet);
-            }
+        } else {
+          totalLen = 0;
+        }
+#endif
+        if (totalLen > 0 && transportBroadcast(wire, totalLen)) {
+          if (xSemaphoreTake(muxNet, pdMS_TO_TICKS(30)) == pdTRUE) {
+            g_stats.txByQos[q]++;
+            xSemaphoreGive(muxNet);
           }
         }
         found = true;
@@ -1286,6 +1313,15 @@ void meshTick() {
         g_instHead = (g_instHead + 1) % INSTALL_WIN_LEN;
         if (g_instCount < INSTALL_WIN_LEN) g_instCount++;
         xSemaphoreGive(muxNet);
+      }
+
+      // Auto-sincronizacion automatica al alcanzar enlace estable durante Instalacion
+      if (g_instCount >= 3 && !g_syncedOnce && (now - g_lastSyncReqMs >= 5000UL)) {
+        InstallReport tmpRep;
+        meshInstallGetReport(tmpRep);
+        if (tmpRep.verdict >= 2 || (tmpRep.replies >= 3 && tmpRep.pdrPct >= 80)) {
+          execSendSyncReq();
+        }
       }
 
       // Iniciar nueva sonda rapida

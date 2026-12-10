@@ -33,6 +33,40 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <Update.h>
+
+static uint8_t  g_loginFails      = 0;
+static uint32_t g_loginLockUntil  = 0;
+static bool     g_otaAuthorized   = false;
+
+static bool isValidCarnetDigits(const String &s) {
+  if (s.length() < 4 || s.length() > CARNET_MAX_DIGITS) return false;
+  for (size_t i = 0; i < s.length(); i++) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  return true;
+}
+
+static bool isValidLettersName(const String &s) {
+  if (s.length() < 2 || s.length() >= NODE_NAME_LEN) return false;
+  bool hasLetter = false;
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t c = (uint8_t)s[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+      hasLetter = true;
+    } else if (c == ' ') {
+      continue;
+    } else if (c == 0xC3 && i + 1 < s.length()) {
+      // UTF-8 vocales acentuadas y eñe (áéíóúñÁÉÍÓÚÑüÜ)
+      uint8_t n = (uint8_t)s[i + 1];
+      if (n >= 0x80 && n <= 0xBF) { hasLetter = true; i++; }
+      else return false;
+    } else {
+      return false;
+    }
+  }
+  return hasLetter;
+}
 
 static WebServer server(WEB_PORT);
 #if ENABLE_CAPTIVE_PORTAL
@@ -261,10 +295,11 @@ static String dispatchApi(const String &path, const String &tok,
     meshGetConfig(cfg);
     char name[NODE_NAME_LEN];
     meshGetMyName(name, sizeof(name));
-    String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"3.0\"";
+    String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"3.3\"";
     j += ",\"id\":"              + String(meshMyId());
     j += ",\"name\":";           appendJsonEscaped(j, name);
     j += ",\"radio\":";          appendJsonEscaped(j, transportName());
+    j += ",\"crypto\":\"AES-256-GCM\"";
     j += ",\"ch\":"              + String(transportChannel());
     j += ",\"ble\":"             + String(ENABLE_BLE_BRIDGE ? "true" : "false");
     j += ",\"hasSd\":"           + String(storageHasSd() ? "true" : "false");
@@ -276,7 +311,7 @@ static String dispatchApi(const String &path, const String &tok,
     return j;
   }
 
-  /* --- /api/register (crear cuenta: carnet + nombre + contrasena) ---- */
+  /* --- /api/register (crear cuenta: carnet 4-7 digitos + nombre letras) */
   if (path == "/api/register") {
     String carnet, name, pass;
     getFormParam(body, "carnet", carnet);
@@ -284,21 +319,34 @@ static String dispatchApi(const String &path, const String &tok,
     getFormParam(body, "p",      pass);
     carnet.trim(); name.trim();
 
-    if (carnet.length() < 3 || carnet.length() >= CARNET_LEN ||
-        name.length() < 2   || name.length() >= NODE_NAME_LEN ||
-        pass.length() < 4) {
+    if (!isValidCarnetDigits(carnet)) {
       code = 400;
-      return "{\"ok\":false,\"error\":\"Ingresa carnet (3-13 chars), nombre (2-15 chars) y clave (min 4).\"}";
+      return "{\"ok\":false,\"error\":\"El carnet solo permite numeros (entre 4 y 7 digitos).\"}";
+    }
+    if (!isValidLettersName(name)) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"El nombre solo permite letras y espacios (2 a 15 caracteres).\"}";
+    }
+    if (pass.length() < 4) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"La contrasena debe tener al menos 4 caracteres.\"}";
     }
     if (carnet.equalsIgnoreCase(DEFAULT_ADMIN_USER) || carnet.equalsIgnoreCase(DEFAULT_VIEWER_USER)) {
       code = 400;
       return "{\"ok\":false,\"error\":\"Ese identificador esta reservado por el sistema.\"}";
     }
 
+    // Validacion estricta de cuenta duplicada
+    UserAccount dupCheck;
+    if (storageFindUser(carnet.c_str(), dupCheck)) {
+      code = 409;
+      return "{\"ok\":false,\"error\":\"Esta cuenta ya ha sido creada. Inicia sesion con tu carnet y contrasena.\"}";
+    }
+
     uint32_t ph = storageHashPass(pass.c_str());
     if (!storageUpsertUser(carnet.c_str(), name.c_str(), ph, false)) {
       code = 409;
-      return "{\"ok\":false,\"error\":\"Ese numero de carnet ya esta registrado. Inicia sesion con tu clave.\"}";
+      return "{\"ok\":false,\"error\":\"Esta cuenta ya ha sido creada. Inicia sesion con tu carnet y contrasena.\"}";
     }
 
     // Replicar cuenta nueva a toda la malla y al Nodo Servidor MicroSD
@@ -315,11 +363,26 @@ static String dispatchApi(const String &path, const String &tok,
 
   /* --- /api/login (Admin/Landivar2026 | Carnet+Clave | usuario) ------ */
   if (path == "/api/login") {
+    uint32_t nowMs = millis();
+    if (g_loginLockUntil != 0 && (int32_t)(g_loginLockUntil - nowMs) > 0) {
+      uint32_t rem = (g_loginLockUntil - nowMs + 999) / 1000UL;
+      code = 429;
+      return "{\"ok\":false,\"error\":\"Demasiados intentos fallidos. Espera " + String(rem) + "s por seguridad.\"}";
+    }
+
     String u, p, optName;
     getFormParam(body, "u", u);
     getFormParam(body, "p", p);
     getFormParam(body, "name", optName);
     u.trim(); optName.trim();
+
+    auto regFail = [&]() {
+      g_loginFails++;
+      if (g_loginFails >= LOGIN_MAX_FAILS) {
+        g_loginFails = 0;
+        g_loginLockUntil = millis() + LOGIN_LOCKOUT_MS;
+      }
+    };
 
     NodeConfig cfg;
     meshGetConfig(cfg);
@@ -327,6 +390,7 @@ static String dispatchApi(const String &path, const String &tok,
     // 1. Modo Administrador (Admin / Landivar2026)
     if (u.equalsIgnoreCase(DEFAULT_ADMIN_USER)) {
       if (!p.equals(cfg.adminPass)) {
+        regFail();
         code = 401;
         return "{\"ok\":false,\"error\":\"Contrasena de Administrador incorrecta.\"}";
       }
@@ -336,6 +400,7 @@ static String dispatchApi(const String &path, const String &tok,
         return "{\"ok\":false,\"error\":\"Modo Administrador reservado al telefono en Fase I. En computadora ingresa como 'usuario' o con tu carnet.\"}";
       }
 #endif
+      g_loginFails = 0; g_loginLockUntil = 0;
       String newTok = createSession("Admin", "Admin", ROLE_ADMIN, false);
       String j = "{\"ok\":true,\"token\":\""; j += newTok;
       j += "\",\"role\":\"admin\",\"carnet\":\"Admin\",\"name\":\"Admin\",\"desktopMonitor\":false,\"nodeId\":";
@@ -346,9 +411,11 @@ static String dispatchApi(const String &path, const String &tok,
     // 2. Acceso Monitor Viewer (usuario / Landivar2026)
     if (u.equalsIgnoreCase(DEFAULT_VIEWER_USER)) {
       if (!p.equals(cfg.viewerPass)) {
+        regFail();
         code = 401;
         return "{\"ok\":false,\"error\":\"Contrasena de usuario incorrecta.\"}";
       }
+      g_loginFails = 0; g_loginLockUntil = 0;
       String newTok = createSession("viewer", "Monitor", ROLE_VIEWER, !isMobile);
       String j = "{\"ok\":true,\"token\":\""; j += newTok;
       j += "\",\"role\":\"viewer\",\"carnet\":\"viewer\",\"name\":\"Monitor\",\"desktopMonitor\":";
@@ -357,12 +424,23 @@ static String dispatchApi(const String &path, const String &tok,
       return j;
     }
 
-    // 3. Cuenta de Estudiante (Carnet + Contrasena, o auto-registro si envio nombre + clave)
+    // 3. Cuenta de Estudiante (Carnet numerico max 7 digitos + Contrasena)
+    if (!isValidCarnetDigits(u)) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"El carnet solo debe contener numeros (maximo 7 digitos).\"}";
+    }
+    if (optName.length() > 0 && !isValidLettersName(optName)) {
+      code = 400;
+      return "{\"ok\":false,\"error\":\"El nombre solo debe contener letras y espacios.\"}";
+    }
+
     UserAccount ua;
     if (storageAuthUser(u.c_str(), p.c_str(), ua)) {
+      g_loginFails = 0; g_loginLockUntil = 0;
       if (optName.length() >= 2 && optName.length() < NODE_NAME_LEN && !optName.equals(ua.name)) {
-        storageUpsertUser(ua.carnet, optName.c_str(), ua.passHash, true);
-        meshBroadcastUser(ua.carnet, optName.c_str(), ua.passHash);
+        uint8_t curP = (ua.perms & UPERM_EXPLICIT_BIT) ? (ua.perms & 0x0F) : UPERM_DEFAULT;
+        storageUpsertUser(ua.carnet, optName.c_str(), ua.passHash, true, curP);
+        meshBroadcastUser(ua.carnet, optName.c_str(), ua.passHash, curP, true);
         strncpy(ua.name, optName.c_str(), NODE_NAME_LEN - 1);
       }
       String newTok = createSession(ua.carnet, ua.name, ROLE_USER, !isMobile);
@@ -374,14 +452,14 @@ static String dispatchApi(const String &path, const String &tok,
       return j;
     }
 
-    // Si el carnet no existe aun pero el usuario lleno Carnet + Nombre + Clave -> avisar claro
+    regFail();
     UserAccount existsCheck;
     if (storageFindUser(u.c_str(), existsCheck)) {
       code = 401;
       return "{\"ok\":false,\"error\":\"Contrasena incorrecta para ese carnet.\"}";
     }
     code = 401;
-    return "{\"ok\":false,\"error\":\"Carnet no registrado. Usa la pestana 'Crear Cuenta' para registrarte.\"}";
+    return "{\"ok\":false,\"error\":\"Carnet no registrado. Usa 'Cuenta' para registrarte o 'Instalar' para sincronizar.\"}";
   }
 
   /* --- /api/logout --------------------------------------------------- */
@@ -431,6 +509,7 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"directNbrs\":"  + String(st.directNeighbors);
     j += ",\"localSd\":"     + String(storageHasSd() ? "true" : "false");
     j += ",\"sdHubId\":"     + String(meshSdHubNodeId());
+    j += ",\"synced\":"      + String(meshIsSynced() ? "true" : "false");
     j += ",\"userCount\":"   + String(storageUserCount());
     j += ",\"savedMsgs\":"   + String(storageSavedMsgCount());
     j += ",\"hist\":[";
@@ -563,6 +642,8 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"retries\":"  + String(st.retries);
     j += ",\"buf\":"      + String(st.buffered);
     j += ",\"rep\":"      + String(st.replayed);
+    j += ",\"authFail\":" + String(st.authFailed);
+    j += ",\"crypto\":\"" + String(ENABLE_MESH_CRYPTO ? "AES-256-GCM" : "OFF") + "\"";
     j += ",\"direct\":"   + String(st.directNeighbors);
     j += ",\"total\":"    + String(st.totalNodes);
     j += ",\"avgRssi\":"  + String((int)st.avgRssi);
@@ -863,6 +944,51 @@ static void handleCsv() {
   if (!storageReadCsvToClient(&server)) sendJson(404, "{\"error\":\"Sin datos CSV todavia\"}");
 }
 
+#if ENABLE_ADMIN_OTA
+static void handleOtaDone() {
+  if (!g_otaAuthorized) {
+    sendJson(403, "{\"ok\":false,\"error\":\"Actualizacion rechazada: requiere sesion Admin y contrasena valida.\"}");
+    return;
+  }
+  bool ok = !Update.hasError();
+  g_otaAuthorized = false;
+  sendJson(ok ? 200 : 500, ok ? "{\"ok\":true,\"rebooting\":true}" : "{\"ok\":false,\"error\":\"Error al escribir firmware\"}");
+  if (ok) { delay(600); ESP.restart(); }
+}
+
+static void handleOtaUpload() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    g_otaAuthorized = false;
+    SessionSlot *s = findSession(extractHttpToken());
+    NodeConfig cfg; meshGetConfig(cfg);
+    String pass = server.arg("pass");
+    if (!s || s->role < ROLE_ADMIN || !pass.equals(cfg.adminPass)) {
+      Serial.println("[OTA] BLOQUEADO: intento de carga sin credenciales Admin validas");
+      return;
+    }
+    g_otaAuthorized = true;
+    Serial.printf("[OTA] Autorizado por Admin: %s\n", up.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+      Update.printError(Serial);
+      g_otaAuthorized = false;
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE && g_otaAuthorized) {
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+      Update.printError(Serial);
+      g_otaAuthorized = false;
+    }
+  } else if (up.status == UPLOAD_FILE_END && g_otaAuthorized) {
+    if (!Update.end(true)) {
+      Update.printError(Serial);
+      g_otaAuthorized = false;
+    } else {
+      Serial.printf("[OTA] Firmware escrito OK (%u bytes)\n", (unsigned)up.totalSize);
+    }
+  }
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 void webBegin() {
   memset(g_sessions, 0, sizeof(g_sessions));
@@ -902,6 +1028,9 @@ void webBegin() {
   server.on("/api/admin/auth",    HTTP_POST, []() { handleApiRoute("/api/admin/auth"); });
   server.on("/api/admin/user",    HTTP_POST, []() { handleApiRoute("/api/admin/user"); });
   server.on("/api/csv",           HTTP_GET,  handleCsv);
+#if ENABLE_ADMIN_OTA
+  server.on("/api/admin/ota",     HTTP_POST, handleOtaDone, handleOtaUpload);
+#endif
 
   server.on("/generate_204",        handleCaptiveRedirect);
   server.on("/hotspot-detect.html", handleCaptiveRedirect);

@@ -243,6 +243,7 @@ typedef struct {
   uint32_t retries;
   uint32_t buffered;
   uint32_t replayed;
+  uint32_t authFailed;          // paquetes rechazados por fallo de autenticacion AES-GCM
   uint8_t  directNeighbors;
   uint8_t  totalNodes;
   int8_t   avgRssi;

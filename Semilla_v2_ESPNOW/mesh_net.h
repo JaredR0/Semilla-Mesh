@@ -81,6 +81,7 @@ bool     meshSendChat(const char *fromCarnet, const char *toCarnet,
 bool     meshBroadcastUser(const char *carnet, const char *name, uint32_t passHash,
                            uint8_t perms = UPERM_DEFAULT, bool active = true);
 bool     meshRequestHubSync();
+bool     meshIsSynced();
 uint8_t  meshSdHubNodeId();     // 0 = ninguno detectado, o ID del nodo con MicroSD
 uint16_t meshTriggerPing();
 
