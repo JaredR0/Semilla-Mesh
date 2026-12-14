@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 680" width="1160" height="680">
+
+  <style>
+    .bg { fill: #ffffff; }
+    .frame { fill: none; stroke: #0f172a; stroke-width: 2.2; }
+    .inner-frame { fill: none; stroke: #334155; stroke-width: 1; }
+    .tb { fill: #f8fafc; stroke: #0f172a; stroke-width: 1.4; }
+    .wire { fill: none; stroke: #0f172a; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .wire-pwr5 { fill: none; stroke: #b91c1c; stroke-width: 2.0; stroke-linecap: round; stroke-linejoin: round; }
+    .wire-pwr3 { fill: none; stroke: #0369a1; stroke-width: 2.0; stroke-linecap: round; stroke-linejoin: round; }
+    .wire-bus { fill: none; stroke: #047857; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    .wire-gnd { fill: none; stroke: #1e293b; stroke-width: 1.8; stroke-linecap: round; }
+    .sym { fill: none; stroke: #0f172a; stroke-width: 2.0; stroke-linecap: round; stroke-linejoin: round; }
+    .ic { fill: #f8fafc; stroke: #0f172a; stroke-width: 2.2; }
+    .subbox { fill: none; stroke: #64748b; stroke-width: 1.2; stroke-dasharray: 6,4; }
+    .dot { fill: #0f172a; }
+    .dot5 { fill: #b91c1c; }
+    .dot3 { fill: #0369a1; }
+    .dotb { fill: #047857; }
+    .t-title { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #0f172a; }
+    .t-sub { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #334155; }
+    .t-ref { font-family: 'Courier New', monospace; font-size: 12px; font-weight: 700; fill: #0f172a; }
+    .t-val { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11px; fill: #1e293b; }
+    .t-pin { font-family: 'Courier New', monospace; font-size: 10.5px; font-weight: 700; fill: #0f172a; }
+    .t-net5 { font-family: 'Courier New', monospace; font-size: 11.5px; font-weight: 700; fill: #b91c1c; }
+    .t-net3 { font-family: 'Courier New', monospace; font-size: 11.5px; font-weight: 700; fill: #0369a1; }
+    .t-netb { font-family: 'Courier New', monospace; font-size: 11px; font-weight: 700; fill: #047857; }
+    .t-note { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 10.5px; fill: #334155; }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="1160" height="680"/>
+  <rect class="frame" x="12" y="12" width="1136" height="656"/>
+  <rect class="inner-frame" x="18" y="18" width="1124" height="644"/>
+  <!-- Cajetin de ingenieria IEEE -->
+  <rect class="tb" x="765" y="602" width="377" height="60"/>
+  <line class="inner-frame" x1="765" y1="624" x2="1142" y2="624"/>
+  <line class="inner-frame" x1="765" y1="643" x2="1142" y2="643"/>
+  <line class="inner-frame" x1="1030" y1="624" x2="1030" y2="662"/>
+  <text class="t-title" x="775" y="618">ESQUEMATICO 2: BUS I2C MODULAR, TRASLACION BSS138 Y ESCLAVO NANO 5V</text>
+  <text class="t-sub" x="775" y="637">ESP32-S3 (3.3V) -&gt; TCA9548A (0x70) -&gt; BSS138 (NXP AN97055) -&gt; Arduino Nano 5V (0x20)</text>
+  <text class="t-sub" x="1038" y="637">REV: v3.3</text>
+  <text class="t-note" x="775" y="656">NORMA: IEEE Std 315-1975 (R1993) / ANSI Y32.2 · URL</text>
+  <text class="t-sub" x="1038" y="656">HOJA 2 DE 4</text>
+
+  <rect class="ic" x="38" y="160" width="150" height="150"/>
+  <text class="t-ref" x="113" y="148" text-anchor="middle">U5A · ESP32-S3</text>
+  <text class="t-note" x="113" y="182" text-anchor="middle">Controlador Maestro I2C</text>
+  <text class="t-note" x="113" y="196" text-anchor="middle">(Logica CMOS 3.3 V)</text>
+  <text class="t-pin" x="180" y="234" text-anchor="end">GPIO 15 (SDA)</text>
+  <text class="t-pin" x="180" y="274" text-anchor="end">GPIO 16 (SCL)</text>
+  <text class="t-pin" x="113" y="302" text-anchor="middle">GND</text>
+  <line class="wire-gnd" x1="113" y1="310" x2="113" y2="340"/>
+
+  <g>
+    <line class="wire-gnd" x1="113" y1="340" x2="113" y2="352"/>
+    <line class="sym" x1="99" y1="352" x2="127" y2="352"/>
+    <line class="sym" x1="104" y1="357" x2="122" y2="357"/>
+    <line class="sym" x1="109" y1="362" x2="117" y2="362"/>
+    <text class="t-pin" x="103" y="374">GND</text>
+  </g>
+  <g>
+    <line x1="228" y1="102" x2="228" y2="88" stroke="#0369a1" stroke-width="2"/>
+    <line x1="216" y1="88" x2="240" y2="88" stroke="#0369a1" stroke-width="2.4"/>
+    <text class="t-net3" x="228" y="83" text-anchor="middle">+3V3</text>
+  </g>
+  <g>
+    <line x1="288" y1="102" x2="288" y2="88" stroke="#0369a1" stroke-width="2"/>
+    <line x1="276" y1="88" x2="300" y2="88" stroke="#0369a1" stroke-width="2.4"/>
+    <text class="t-net3" x="288" y="83" text-anchor="middle">+3V3</text>
+  </g>
+  <g>
+    <polyline class="sym" points="228,102 228,110 221,114 235,121 221,128 235,135 221,142 235,148 228,151 228,158"/>
+    <text class="t-ref" x="216" y="127" text-anchor="end">R1</text>
+    <text class="t-val" x="216" y="141" text-anchor="end">4.7 kΩ</text>
+  </g>
+  <g>
+    <polyline class="sym" points="288,102 288,110 281,114 295,121 281,128 295,135 281,142 295,148 288,151 288,158"/>
+    <text class="t-ref" x="300" y="127" text-anchor="start">R2</text>
+    <text class="t-val" x="300" y="141" text-anchor="start">4.7 kΩ</text>
+  </g>
+  <line class="wire-bus" x1="188" y1="230" x2="345" y2="230"/>
+  <line class="wire-bus" x1="188" y1="270" x2="345" y2="270"/>
+  <line class="wire-bus" x1="228" y1="158" x2="228" y2="230"/>
+  <line class="wire-bus" x1="288" y1="158" x2="288" y2="270"/>
+  <circle class="dotb" cx="228" cy="230" r="3.6"/>
+  <circle class="dotb" cx="288" cy="270" r="3.6"/>
+
+  <rect class="ic" x="345" y="142" width="210" height="276"/>
+  <text class="t-ref" x="450" y="130" text-anchor="middle">U3 · TI TCA9548A (0x70)</text>
+  <text class="t-note" x="450" y="164" text-anchor="middle">Multiplexor I2C 1-a-8</text>
+  <text class="t-pin" x="353" y="200">VCC (+3V3)</text>
+  <text class="t-pin" x="353" y="234">SDA_IN</text>
+  <text class="t-pin" x="353" y="274">SCL_IN</text>
+  <text class="t-pin" x="353" y="314">/RESET (Pull-up)</text>
+  <text class="t-pin" x="353" y="354">A0, A1, A2</text>
+  <text class="t-pin" x="353" y="394">GND</text>
+  <text class="t-pin" x="547" y="218" text-anchor="end">SD0 / SC0 (CH0: Nano 5V)</text>
+  <text class="t-pin" x="547" y="256" text-anchor="end">SD1 (CH0 SCL)</text>
+  <text class="t-pin" x="547" y="316" text-anchor="end">SD1..SD6 (Sensores 3.3V)</text>
+  <text class="t-pin" x="547" y="362" text-anchor="end">SD7 / SC7 (RTC DS3231)</text>
+  <line class="wire-pwr3" x1="345" y1="196" x2="318" y2="196"/>
+  <line class="wire-pwr3" x1="318" y1="196" x2="318" y2="128"/>
+  <line class="wire-pwr3" x1="345" y1="310" x2="318" y2="310"/>
+  <line class="wire-pwr3" x1="318" y1="310" x2="318" y2="196"/>
+  <line class="wire-gnd" x1="345" y1="350" x2="322" y2="350"/>
+  <line class="wire-gnd" x1="345" y1="390" x2="322" y2="390"/>
+  <line class="wire-gnd" x1="322" y1="350" x2="322" y2="438"/>
+
+  <g>
+    <line x1="318" y1="128" x2="318" y2="114" stroke="#0369a1" stroke-width="2"/>
+    <line x1="306" y1="114" x2="330" y2="114" stroke="#0369a1" stroke-width="2.4"/>
+    <text class="t-net3" x="318" y="109" text-anchor="middle">+3V3</text>
+  </g>  <circle class="dot3" cx="318" cy="196" r="3.6"/>
+  <circle class="dot" cx="322" cy="390" r="3.6"/>
+
+  <g>
+    <line class="wire-gnd" x1="322" y1="438" x2="322" y2="450"/>
+    <line class="sym" x1="308" y1="450" x2="336" y2="450"/>
+    <line class="sym" x1="313" y1="455" x2="331" y2="455"/>
+    <line class="sym" x1="318" y1="460" x2="326" y2="460"/>
+    <text class="t-pin" x="312" y="472">GND</text>
+  </g>
+  <rect class="ic" x="372" y="458" width="168" height="72"/>
+  <text class="t-ref" x="456" y="476" text-anchor="middle">J2 · CONECTORES 3.3V</text>
+  <text class="t-note" x="456" y="494" text-anchor="middle">BME280 / AHT20 / BH1750</text>
+  <text class="t-note" x="456" y="510" text-anchor="middle">Directos a Canales CH1..CH7</text>
+  <line class="wire-bus" x1="555" y1="312" x2="572" y2="312"/>
+  <line class="wire-bus" x1="572" y1="312" x2="572" y2="492"/>
+  <line class="wire-bus" x1="572" y1="492" x2="540" y2="492"/>
+
+  <rect class="subbox" x="598" y="88" width="268" height="332"/>
+  <text class="t-sub" x="732" y="106" text-anchor="middle">CONVERTIDOR I2C BSS138 (NXP AN97055)</text>
+
+  <g>
+    <line x1="645" y1="142" x2="645" y2="128" stroke="#0369a1" stroke-width="2"/>
+    <line x1="633" y1="128" x2="657" y2="128" stroke="#0369a1" stroke-width="2.4"/>
+    <text class="t-net3" x="645" y="123" text-anchor="middle">+3V3 (LV)</text>
+  </g>
+  <g>
+    <polyline class="sym" points="645,142 645,150 638,154 652,161 638,168 652,175 638,182 652,188 645,191 645,198"/>
+    <text class="t-ref" x="633" y="167" text-anchor="end">R3</text>
+    <text class="t-val" x="633" y="181" text-anchor="end">10 kΩ</text>
+  </g>
+  <g>
+    <line x1="815" y1="142" x2="815" y2="128" stroke="#b91c1c" stroke-width="2"/>
+    <line x1="803" y1="128" x2="827" y2="128" stroke="#b91c1c" stroke-width="2.4"/>
+    <text class="t-net5" x="815" y="123" text-anchor="middle">+5V0 (HV)</text>
+  </g>
+  <g>
+    <polyline class="sym" points="815,142 815,150 808,154 822,161 808,168 822,175 808,182 822,188 815,191 815,198"/>
+    <text class="t-ref" x="827" y="167" text-anchor="start">R4</text>
+    <text class="t-val" x="827" y="181" text-anchor="start">10 kΩ</text>
+  </g>
+  <!-- Linea SD0 (3.3V) a Source de Q1 y SDA_5V desde Drain de Q1 -->
+  <line class="wire-bus" x1="555" y1="214" x2="706" y2="214"/>
+  <line class="wire-bus" x1="645" y1="198" x2="645" y2="214"/>
+  <line class="wire-bus" x1="754" y1="214" x2="900" y2="214"/>
+  <line class="wire-bus" x1="815" y1="198" x2="815" y2="214"/>
+  <!-- Simbolo IEEE Std 315 N-MOSFET Q1 (BSS138) + Diodo parasito S->D -->
+  <circle class="sym" cx="730" cy="224" r="28"/>
+  <line class="sym" x1="706" y1="214" x2="706" y2="230"/>
+  <line class="sym" x1="754" y1="214" x2="754" y2="230"/>
+  <line class="sym" x1="712" y1="230" x2="722" y2="230"/>
+  <line class="sym" x1="725" y1="230" x2="735" y2="230"/>
+  <line class="sym" x1="738" y1="230" x2="748" y2="230"/>
+  <line class="sym" x1="714" y1="238" x2="746" y2="238"/>
+  <line class="wire-pwr3" x1="730" y1="238" x2="730" y2="275"/>
+  <text class="t-net3" x="730" y="289" text-anchor="middle">G = +3V3</text>
+  <!-- Diodo intrinseco S (3.3V) -> D (5V) -->
+  <line class="sym" x1="714" y1="204" x2="746" y2="204"/>
+  <polygon points="725,199 725,209 736,204" fill="#0f172a"/>
+  <line class="sym" x1="736" y1="198" x2="736" y2="210"/>
+  <text class="t-ref" x="730" y="187" text-anchor="middle">Q1 · BSS138 (SDA)</text>
+  <circle class="dotb" cx="645" cy="214" r="3.6"/>
+  <circle class="dotb" cx="815" cy="214" r="3.6"/>
+
+  <line class="wire-bus" x1="555" y1="252" x2="585" y2="252"/>
+  <line class="wire-bus" x1="585" y1="252" x2="585" y2="356"/>
+  <line class="wire-bus" x1="585" y1="356" x2="642" y2="356"/>
+  <rect class="ic" x="642" y="324" width="180" height="64"/>
+  <text class="t-ref" x="732" y="348" text-anchor="middle">Q2 · BSS138 (SCL)</text>
+  <text class="t-note" x="732" y="366" text-anchor="middle">Etapa identica: R5/R6 10 kΩ</text>
+  <text class="t-note" x="732" y="380" text-anchor="middle">LV=+3V3 | HV=+5V0</text>
+  <line class="wire-bus" x1="822" y1="356" x2="900" y2="356"/>
+
+  <rect class="ic" x="900" y="142" width="218" height="276"/>
+  <text class="t-ref" x="1009" y="130" text-anchor="middle">U4 · ARDUINO NANO (5 V)</text>
+  <text class="t-note" x="1009" y="164" text-anchor="middle">ATmega328P @ 16 MHz</text>
+  <text class="t-note" x="1009" y="179" text-anchor="middle">Esclavo I2C Semilla-Bus (0x20)</text>
+  <text class="t-pin" x="908" y="218">A4 (SDA 5V)</text>
+  <text class="t-pin" x="908" y="360">A5 (SCL 5V)</text>
+  <text class="t-pin" x="908" y="262">5V (+5V0)</text>
+  <text class="t-pin" x="908" y="398">GND</text>
+  <text class="t-pin" x="1110" y="226" text-anchor="end">A0 (ADC 10-bit)</text>
+  <text class="t-pin" x="1110" y="262" text-anchor="end">A1 (ADC 10-bit)</text>
+  <text class="t-pin" x="1110" y="298" text-anchor="end">A2 (ADC 10-bit)</text>
+  <text class="t-pin" x="1110" y="334" text-anchor="end">D2 / D3 (Digital)</text>
+  <line class="wire-pwr5" x1="900" y1="258" x2="878" y2="258"/>
+  <line class="wire-pwr5" x1="878" y1="258" x2="878" y2="142"/>
+  <line class="wire-gnd" x1="900" y1="394" x2="882" y2="394"/>
+  <line class="wire-gnd" x1="882" y1="394" x2="882" y2="438"/>
+
+  <g>
+    <line x1="878" y1="142" x2="878" y2="128" stroke="#b91c1c" stroke-width="2"/>
+    <line x1="866" y1="128" x2="890" y2="128" stroke="#b91c1c" stroke-width="2.4"/>
+    <text class="t-net5" x="878" y="123" text-anchor="middle">+5V0</text>
+  </g>
+  <g>
+    <line class="wire-gnd" x1="882" y1="438" x2="882" y2="450"/>
+    <line class="sym" x1="868" y1="450" x2="896" y2="450"/>
+    <line class="sym" x1="873" y1="455" x2="891" y2="455"/>
+    <line class="sym" x1="878" y1="460" x2="886" y2="460"/>
+    <text class="t-pin" x="872" y="472">GND</text>
+  </g>
+  <rect class="ic" x="875" y="468" width="243" height="96"/>
+  <text class="t-ref" x="996" y="488" text-anchor="middle">J3 · REGLETA SENSORES 5 V</text>
+  <text class="t-note" x="996" y="506" text-anchor="middle">MQ-135 · PH4502C · ACS712</text>
+  <text class="t-note" x="996" y="522" text-anchor="middle">HC-SR04 · Efecto Hall · Humedad Suelo</text>
+  <text class="t-pin" x="996" y="546" text-anchor="middle">[ +5V0 | GND | SIG -> A0..A3 / D2..D5 ]</text>
+  <line class="wire" x1="1118" y1="222" x2="1136" y2="222"/>
+  <line class="wire" x1="1136" y1="222" x2="1136" y2="516"/>
+  <line class="wire" x1="1136" y1="516" x2="1118" y2="516"/>
+
+  <rect class="tb" x="38" y="576" width="690" height="72"/>
+  <text class="t-sub" x="50" y="594">NOTAS DE INGENIERIA ELECTRICA (HOJA 2):</text>
+  <text class="t-note" x="50" y="611">1. El Arduino Nano mide senales analogicas 0-5 V sin divisores resistivos y responde tramas de 8 B (0x53 + Tipo + Datos + XOR) en 0x20..0x27.</text>
+  <text class="t-note" x="50" y="627">2. Q1/Q2 (BSS138) aislan electricamente los 5 V del Nano: el ESP32-S3 jamas recibe mas de 3.3 V en GPIO 15 / GPIO 16.</text>
+  <text class="t-note" x="50" y="641">3. U3 (TCA9548A) permite conectar hasta 8 modulos/sensores con la MISMA direccion I2C (ej. varios BME280 en 0x76 o varios Nanos en 0x20).</text>
+</svg>
