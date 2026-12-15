@@ -1,21 +1,11 @@
 /* =====================================================================
- *  sensors.cpp  —  Capa de adquisicion Semilla v2
- *
- *  Correcciones sobre Fase I:
- *    1. Auto-deteccion BME280 (0x60) vs BMP280 (0x58): lee humedad si es BME280.
- *    2. Direccion I2C real reportada en Serial (0x76 vs 0x77).
- *    3. measureRmsMv() usa analogReadMilliVolts() calibrado de eFuse.
- *    4. sensorsPollFast() drena el UART del H8300B cada 50 ms (sin desborde).
- *    5. Modo simulacion opcional (toggle desde Web) para probar el Dashboard
- *       y las graficas antes de conectar sensores fisicos.
+ *  sensors.cpp  —  Capa de adquisicion fisica Semilla v3.3 (sin simulador)
  * ===================================================================== */
 #include "config.h"
 #include "sensors.h"
 #include "i2c_plugplay.h"
 #include <Wire.h>
 #include <math.h>
-
-static volatile bool g_simMode = (SIMULATE_SENSORS_BOOT != 0);
 
 #ifdef HAS_BME280
   #include <Adafruit_BME280.h>
@@ -47,9 +37,6 @@ static volatile bool g_simMode = (SIMULATE_SENSORS_BOOT != 0);
   static uint8_t  pmBuf[32];
   static uint8_t  pmIdx    = 0;
 #endif
-
-void sensorsSetSimMode(bool enabled) { g_simMode = enabled; }
-bool sensorsGetSimMode()             { return g_simMode; }
 
 /* --- Utilidades ADC -------------------------------------------------- */
 static void adcSetup(int pin) {
@@ -236,9 +223,8 @@ void sensorsBegin() {
   // Modulo I2C Plug-and-Play (desactivado cuando ENABLE_I2C_PLUGPLAY == 0)
   i2cPlugPlayBegin();
 
-  Serial.printf("[SENS] Capa de sensores lista (modo demo=%s, I2C-PnP=%s)\n",
-                g_simMode ? "SI" : "NO",
-                ENABLE_I2C_PLUGPLAY ? "ACTIVO" : "COMENTADO/OFF");
+  Serial.printf("[SENS] Capa de sensores lista (I2C-PnP=%s)\n",
+                ENABLE_I2C_PLUGPLAY ? "ACTIVO" : "OFF");
 }
 
 /* ------------------------------------------------------------------ */
@@ -246,55 +232,18 @@ uint16_t readBatteryMv() {
 #ifdef HAS_VBAT_SENSOR
   return (uint16_t)(adcAvgMv(PIN_ADC_VBAT) * VBAT_DIVIDER);
 #else
-  return g_simMode ? 3950 : 0;
+  return 0;
 #endif
-}
-
-/* ------------------------------------------------------------------ *
- *  Generador de telemetria demo (realista para Ciudad de Guatemala)
- *  Permite probar el Dashboard, graficas y alertas sin sensores fisicos.
- * ------------------------------------------------------------------ */
-static void fillSimulatedTelemetry(TelemetryPayload &out, uint8_t nodeId) {
-  float t = millis() / 1000.0f;
-  float phase = (float)(nodeId % 17) * 0.7f;
-
-  float temp = 22.5f + (nodeId % 5) * 0.6f + 1.4f * sinf(t * 0.04f + phase);
-  float hum  = 60.0f + (nodeId % 4) * 2.5f + 4.0f * cosf(t * 0.03f + phase);
-  float pres = 852.0f + 0.8f * sinf(t * 0.01f + phase); // ~1500 msnm Guatemala
-  float vrms = 120.5f + 2.2f * sinf(t * 0.09f + phase);
-  float irms = 0.65f  + 0.25f * fabsf(sinf(t * 0.07f + phase));
-  float ph   = 7.10f  + 0.18f * sinf(t * 0.02f + phase);
-  float uv   = 3.20f  + 1.50f * fabsf(sinf(t * 0.025f + phase));
-
-  out.temp_c100   = (int16_t)(temp * 100.0f);
-  out.hum_x100    = (uint16_t)(hum  * 100.0f);
-  out.pres_hpa10  = (uint16_t)(pres * 10.0f);
-  out.vib_mg      = (uint16_t)(8 + (int)(12.0f * fabsf(sinf(t * 0.35f + phase))));
-  out.pm25        = (uint16_t)(14 + (nodeId % 7) + (int)(5.0f * fabsf(sinf(t * 0.05f + phase))));
-  out.pm10        = out.pm25 + 9;
-  out.vrms_x10    = (uint16_t)(vrms * 10.0f);
-  out.irms_x100   = (uint16_t)(irms * 100.0f);
-  out.uv_x100     = (uint16_t)(uv   * 100.0f);
-  out.ph_x100     = (uint16_t)(ph   * 100.0f);
-  out.mq135_raw   = (uint16_t)(420 + (nodeId % 5) * 35 + (int)(40.0f * sinf(t * 0.06f + phase)));
-  out.vbat_x50    = (uint8_t)(3950 / 50);
-  out.sensorFlags = FLAG_BME_OK | FLAG_MPU_OK | FLAG_PM_OK | FLAG_ELEC_OK | FLAG_PH_OK | FLAG_UV_OK;
-  out.simulated   = 1;
 }
 
 /* ------------------------------------------------------------------ */
 void sensorsRead(TelemetryPayload &out, uint8_t nodeId) {
+  (void)nodeId;
   memset(&out, 0, sizeof(out));
   out.uptime_s   = millis() / 1000UL;
   uint32_t heapK = ESP.getFreeHeap() / 1024UL;
   out.freeHeapKB = (uint8_t)(heapK > 255 ? 255 : heapK);
-
-  if (g_simMode) {
-    fillSimulatedTelemetry(out, nodeId);
-    return;
-  }
-
-  out.simulated = 0;
+  out.simulated  = 0;
 
   // Lectura automatica de placas conectadas por I2C Plug-and-Play
   i2cPlugPlayRead(out);

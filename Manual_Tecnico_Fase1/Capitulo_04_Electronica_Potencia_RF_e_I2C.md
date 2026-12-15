@@ -257,7 +257,7 @@ Inspirándonos en el concepto de hoja de datos electrónica del transductor (**T
 | Byte | Nombre | Contenido Exacto | Propósito |
 |---|---|---|---|
 | `0` | `magic` | `0x53` (`'S'` en ASCII) | Confirma que el dispositivo en `0x20` es un módulo `Semilla-Bus` real y no ruido en el bus. |
-| `1` | `sensorType` | `0x01`=Suelo, `0x02`=Gas MQ, `0x03`=Ultrasónico cm, `0x04`=Hall, `0x05`=Peso | El `ESP32-S3` identifica automáticamente qué magnitud y unidad mostrar en la App sin reprogramarlo. |
+| `1` | `sensorType` | `0x01`=Suelo/Temp-Hum, `0x02`=Presión, `0x03`=Gas MQ, `0x04`=PM2.5/10, `0x05`=pH, `0x06`=UV/Luz, `0x07`=AC Vrms/Irms, `0x08`=Vibración/Hall | El `ESP32-S3` identifica automáticamente qué magnitud y unidad mostrar en la App (`SemillaBusSensorType` en `i2c_plugplay.h`). |
 | `2..3` | `val1` (`int16_t` LE) | Valor primario escalado $\times 100$ (ej. `4520` &rarr; `45.20 %`) | Evita errores de formato `float` entre arquitecturas AVR de 8 bits y Xtensa de 32 bits. |
 | `4..5` | `val2` (`int16_t` LE) | Valor secundario escalado $\times 100$ (ej. ADC crudo o umbral digital) | Permite entregar dos canales por módulo inteligente. |
 | `6` | `statusFlags` | Bit 0: `READY`, Bit 1: `WARMING_UP` (ej. calefactor de sensor `MQ`), Bit 2: `ALERT` | Informa al `ESP32-S3` si la lectura ya es válida. |

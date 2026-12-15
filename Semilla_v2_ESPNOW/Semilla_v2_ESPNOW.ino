@@ -1,6 +1,6 @@
 /* =====================================================================
- *  Semilla_v2_ESPNOW.ino — Firmware v3.0
- *  ESP-NOW QoS Mesh + Bluetooth BLE + Servidor MicroSD 32GB + Cuentas/DM
+ *  Semilla_v2_ESPNOW.ino — Firmware v3.3
+ *  ESP-NOW QoS + AES-256-GCM + Bluetooth BLE + MicroSD Hub + Cuentas/DM
  *  Universidad Rafael Landivar — Evolucion Post-CONESCAPAN 2026
  * ---------------------------------------------------------------------
  *  ORDEN CRITICO DE COEXISTENCIA EN ESP32-S3:
@@ -112,7 +112,7 @@ void setup() {
   delay(1200);
 
   Serial.println("\n=============================================================");
-  Serial.println("  SEMILLA v3.0 — ESP-NOW QoS + BLE + Servidor MicroSD + DM");
+  Serial.println("  SEMILLA v3.3 — ESP-NOW QoS + AES-256-GCM + BLE + MicroSD Hub");
   Serial.printf("  Placa: %s | Canal: %u | BLE: %s | I2C-PnP: %s\n",
                 BOARD_NAME, MESH_WIFI_CHANNEL,
                 ENABLE_BLE_BRIDGE ? "ON" : "OFF",

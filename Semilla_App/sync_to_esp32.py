@@ -40,7 +40,7 @@ header = f"""/* ================================================================
  *  app_bundle.h  —  Generado automaticamente por Semilla_App/sync_to_esp32.py
  *  NO EDITAR A MANO: edita Semilla_App/www/ y ejecuta sync_to_esp32.py.
  *
- *  Semilla v3.1 (sin simulador + icono PNG iPhone Standalone)
+ *  Semilla v3.3 (sin simulador + icono PNG iPhone Standalone)
  *  HTML+CSS+JS: {len(raw_bytes)} B -> GZIP: {len(gz_bytes)} B ({100.0*len(gz_bytes)/len(raw_bytes):.1f}%)
  *  Icono PNG iOS: {len(png_bytes)} B
  * ===================================================================== */

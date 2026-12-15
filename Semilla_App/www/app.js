@@ -1,5 +1,5 @@
 /* =====================================================================
- *  app.js — Semilla Mesh v3.2
+ *  app.js — Semilla Mesh v3.3
  *  - Pre-Login: Instalar RF + Sincronizacion de Red / SD Hub
  *  - Separacion de Roles: Carnet = solo Sensores + Chat (segun permisos)
  *                         Admin  = Metricas completas + Usuarios/Permisos
@@ -351,7 +351,7 @@
     userRole = res.role || 'viewer';
     meCarnet = res.carnet || 'viewer';
     meName   = res.name   || meCarnet;
-    myPerms  = (userRole === 'admin') ? 0x0F : 0x0F;
+    myPerms  = (userRole === 'admin') ? 0x0F : (typeof res.perms === 'number' ? res.perms : 0x0F);
     desktopMonitorMode = !!res.desktopMonitor && !bleConnected;
 
     $('authScreen').classList.add('hidden');
@@ -1291,7 +1291,7 @@
   function showApkQr() {
     const u = getApkUrl();
     $('qrImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(u);
-    $('qrCaption').textContent = 'QR descarga APK Android v3.2 (BLE Nativo)';
+    $('qrCaption').textContent = 'QR descarga APK Android v3.3 (BLE Nativo)';
   }
   function showWifiQr() {
     const ssid = $('qrSsidInp').value.trim() || 'Semilla-1';

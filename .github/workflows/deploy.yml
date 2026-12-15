@@ -33,7 +33,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   build-apk:
-    name: Build Android APK (Capacitor + BLE + Auto-WiFi)
+    name: Build Android APK (Capacitor + BLE)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,12 +54,11 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Inject Semilla BLE + WiFi Plugins & Permissions
+      - name: Inject Semilla BLE Plugin & Permissions
         working-directory: Semilla_App
         run: |
           PKG_DIR="android/app/src/main/java/gt/edu/url/semilla"
           mkdir -p "$PKG_DIR"
-          cp android-plugin/SemillaWifiPlugin.java "$PKG_DIR/SemillaWifiPlugin.java"
           cp android-plugin/SemillaBlePlugin.java  "$PKG_DIR/SemillaBlePlugin.java"
           cp android-plugin/MainActivity.java      "$PKG_DIR/MainActivity.java"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -68,10 +67,6 @@ jobs:
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
           perms = [
-            "android.permission.ACCESS_NETWORK_STATE",
-            "android.permission.CHANGE_NETWORK_STATE",
-            "android.permission.ACCESS_WIFI_STATE",
-            "android.permission.CHANGE_WIFI_STATE",
             "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.BLUETOOTH",
             "android.permission.BLUETOOTH_ADMIN",

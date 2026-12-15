@@ -1,46 +1,20 @@
-# Semilla v2 — Malla Descentralizada ESP-NOW + QoS
+# Semilla Firmware `v3.3` (`Semilla_v2_ESPNOW`)
 
-Evolución del proyecto **Semilla** (CONESCAPAN 2026) que elimina la dependencia del módulo `nRF24L01+PA+LNA` y del nodo maestro único (`NODE_ID 0`), utilizando **ESP-NOW** nativo del **ESP32-S3** con una capa de transporte modular lista para integrar **LoRa SX1262** en la siguiente etapa.
+Firmware unificado *Zero-Config* para los micro-nodos **`ESP32-S3-WROOM-1 (N16R8)`** de la red **Semilla**.
 
----
+## Características Activas en `v3.3`
 
-## 1. Qué mejora respecto a Fase I
+- **Malla `ESP-NOW` sin nodo maestro (`802.11b DSSS 1 Mbps`, `+19.5 dBm`, Canal 6):** autodireccionamiento desde `MAC` (`1..250`), inundación controlada con *relay jitter*, deduplicación por `(originId, bootId, seq)` y 3 colas estrictas de Calidad de Servicio (`QoS`).
+- **Seguridad `AES-256-GCM` + Token `TRNG` por paquete (`crypto_mesh.cpp`):** cifrado autenticado acelerado por hardware `mbedTLS` con `AAD` inmutable de 11 bytes a través de múltiples saltos, límite anti-fuerza bruta y actualización `OTA` protegida por clave de Administrador.
+- **Puente `Bluetooth BLE` (`ble_bridge.cpp`) + `SoftAP` Offline (`web_ui.cpp`):** coexistencia en una sola antena (`WIFI_PS_MIN_MODEM`) sirviendo el mismo motor API REST por `BLE GATT` (`MTU 512`, *chunks* de `180 B`) y por `http://192.168.4.1` (`PWA GZIP` en `PROGMEM` con ícono PNG para iPhone Standalone).
+- **Servidor de Respaldo `MicroSD` Integrado (`storage.cpp`):** autodetección prioritaria en la ranura `SD_MMC 1-bit` integrada (`CMD=38, CLK=39, D0=40`), manteniendo el bus `FSPI` (`GPIO 10..13`, `RST=14`, `DIO0=9`) libre y protegido (`NSS=HIGH`) para el radio `LoRa SX1276 915 MHz`.
+- **Modo `Instalar` Pre-Login con Auto-Sincronización:** medición RF en vivo cada `600 ms` y descarga automática de cuentas/mensajes al estabilizarse el enlace (`verdict >= 2`).
+- **Arquitectura `I²C Plug & Play` (`i2c_plugplay.cpp`):** lista para activarse con `#define ENABLE_I2C_PLUGPLAY 1` en `config.h`; detecta automáticamente el multiplexor **`TCA9548A` (`0x70`)** (o escanea el bus directo `SDA=15, SCL=16`), sensores nativos `3.3 V` (`BME280/BMP280`, `AHT20`, `MPU6050`, `RTC`) y esclavos **`Arduino Nano 5 V`** (`0x20..0x27`, protocolo `Semilla-Bus` de 8 bytes Little-Endian).
 
-- **Cero cables de radio:** No requiere nRF24, ni bus SPI, ni capacitores de 100 µF ni regulador AMS1117.
-- **Zero-Config (un solo firmware para todos los nodos):** Con `NODE_ID 0` en `config.h`, cada ESP32-S3 toma automáticamente un ID único de su MAC (`1..250`) y levanta su propio Wi-Fi `Semilla-<ID>`. Solo graba el mismo código en tus 4 placas y enciéndelas.
-- **Sin punto único de falla (sin maestro):** Todos los nodos son pares (*Managed Flooding* con TTL, deduplicación por `(originId, bootId, seq)` y jitter ponderado por RSSI). Si apagas cualquier nodo, los demás siguen operando sin cortes.
-- **Todos ven a todos:** Al conectarte al Wi-Fi de *cualquier* semilla, ves el estado, RSSI (dBm), saltos, topología, sensores y chat de **toda la red**.
-- **Calidad de Servicio (QoS real):**
-  - `QoS 0 — Crítico (SOS)`: máxima prioridad, 4 reintentos + ACK explícito y eco pasivo.
-  - `QoS 1 — Alto (Chat / ACK / Ping-Pong)`: 3 reintentos + confirmación visible (`✓ En malla` / `✓✓ Entregado`).
-  - `QoS 2 — Normal (Telemetría / Beacons)`: best-effort + buffer en flash (*store-and-forward*) si queda aislado.
-- **Todos los bugs de Fase I resueltos:** Mutexes en LittleFS/Chat/Red, `bootId` aleatorio contra duplicados tras reinicios, mensajes de hasta **159 caracteres**, badge de no leídos corregido, `pmPoll()` cada 50 ms, auto-detección BME280 vs BMP280 y `analogReadMilliVolts()` en RMS.
-- **Dashboard Web v2 + Portal Cautivo:** Al conectarte al Wi-Fi `Semilla-<ID>` (contraseña `landivar2026`) se abre automáticamente (o en `http://192.168.4.1/`), con 3 pestañas: **Dashboard**, **Red & QoS (Topología SVG + Ping multi-salto)** y **Mensajes (Chat + SOS)**.
+## Parámetros de Compilación en Arduino IDE
 
----
-
-## 2. Cómo compilar y cargar en Arduino IDE
-
-1. Abrir `Semilla_v2_ESPNOW/Semilla_v2_ESPNOW.ino`.
-2. **No necesitas instalar ninguna librería externa** para las pruebas de red (solo el paquete oficial **esp32 by Espressif** v2.x o v3.x).
-3. En **Herramientas**:
-   - Placa: **ESP32S3 Dev Module**
-   - Flash Size: **16MB (128Mb)**
-   - Partition Scheme: **16M Flash (3MB APP/9.9MB FATFS)** *(o `Default 4MB with spiffs` si usas otra placa de 4MB)*
-   - PSRAM: **OPI PSRAM**
-   - USB CDC On Boot: **Enabled**
-4. Graba el mismo firmware en cada placa ESP32-S3.
-
----
-
-## 3. Protocolo rápido de pruebas (sin sensores)
-
-1. **Encendido y auto-descubrimiento:** Enciende 2, 3 o 4 ESP32-S3 (solo alimentados por USB o powerbank). En < 5 s deben aparecer todos en la pestaña **Dashboard** de cualquiera de ellos.
-2. **Renombrar nodos:** Desde el botón **Renombrar** del encabezado web, asigna nombres claros (ej. `Sala`, `Patio`, `Pasillo`, `Azotea`). Se guardan en memoria NVS y se propagan automáticamente a los demás nodos.
-3. **Probar Dashboard con datos:** Presiona **Demo Sensores** en uno o varios nodos para visualizar tarjetas con rangos, barras y gráficas SVG en tiempo real.
-4. **Probar Multi-salto y Paredes:**
-   - Coloca Nodo A en un extremo, Nodo B en medio y Nodo C lejos (detrás de paredes donde A no escuche directo a C).
-   - Abre la pestaña **Red & QoS** en A: verás la topología SVG con línea punteada `1 salto via #B` y el contador **Reenviados** subiendo.
-   - Pulsa **Lanzar Ping** para ver el RTT en ms, saltos y RSSI real en dBm.
-5. **Probar Resiliencia (sin maestro):** Apaga cualquiera de los nodos; el resto sigue chateando y compartiendo datos sin interrupción.
-6. **Probar QoS Chat y SOS:** Envía mensajes largos (hasta 159 caracteres) y alertas **SOS**; verifica las marcas `✓ En malla` / `✓✓ Entregado (N)`.
+- **Board:** `ESP32S3 Dev Module`
+- **Flash Size:** `16MB (128Mb)`
+- **Partition Scheme:** `16M Flash (3MB APP/9.9MB FATFS)`
+- **PSRAM:** `OPI PSRAM`
+- **USB CDC On Boot:** `Enabled`

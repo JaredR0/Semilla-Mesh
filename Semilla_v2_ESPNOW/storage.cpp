@@ -135,7 +135,13 @@ bool storageBegin() {
   }
 #endif
 
-  // 2. Auto-detectar MicroSD: primero ranura integrada SD_MMC (38/39/40), luego respaldo SPI (10/11/12/13)
+  // Mantener desactivado NSS del radio LoRa SX1276 en el bus FSPI si esta soldado
+#ifdef PIN_LORA_NSS
+  pinMode(PIN_LORA_NSS, OUTPUT);
+  digitalWrite(PIN_LORA_NSS, HIGH);
+#endif
+
+  // 2. Auto-detectar MicroSD: ranura integrada SD_MMC (38/39/40)
 #if ENABLE_SD_SERVER
   sdOk = false;
   sdUseMmc = false;
@@ -155,6 +161,7 @@ bool storageBegin() {
   }
 #endif
 
+#if ENABLE_SD_SPI_FALLBACK
   if (!sdOk) {
     spiSD.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
     if (SD.begin(PIN_SD_CS, spiSD, 10000000UL, "/sd", 5, true)) {
@@ -168,6 +175,7 @@ bool storageBegin() {
       }
     }
   }
+#endif
   if (!sdOk) {
     Serial.println("[SD] Sin MicroSD conectada -> modo Semilla estandar (LittleFS)");
   }
@@ -522,7 +530,7 @@ uint8_t storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount) {
 void storageLoadConfig(NodeConfig &cfg, const char *fallbackName) {
   memset(&cfg, 0, sizeof(cfg));
   cfg.nodeIdOverride = 0;
-  cfg.policyFlags    = POL_DEFAULT | (SIMULATE_SENSORS_BOOT ? POL_SIM_MODE : 0);
+  cfg.policyFlags    = POL_DEFAULT;
   cfg.schedStartMin  = 7 * 60;
   cfg.schedEndMin    = 19 * 60;
   cfg.requireLogin   = (DEFAULT_REQUIRE_LOGIN != 0);

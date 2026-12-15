@@ -335,7 +335,6 @@ static void applyAdminCmdLocal(const AdminCmdPayload &cmd) {
     }
     if (cmd.cmdMask & ACMD_SET_POLICY) {
       g_cfg.policyFlags = cmd.policyFlags;
-      sensorsSetSimMode((g_cfg.policyFlags & POL_SIM_MODE) != 0);
       changed = true;
     }
     if (cmd.cmdMask & ACMD_SET_SCHEDULE) {
@@ -1010,8 +1009,6 @@ void meshInitIdentity() {
   storageLoadConfig(g_cfg, fallbackName);
   g_myId = (g_cfg.nodeIdOverride >= 1 && g_cfg.nodeIdOverride <= 250)
            ? g_cfg.nodeIdOverride : defaultId;
-
-  sensorsSetSimMode((g_cfg.policyFlags & POL_SIM_MODE) != 0);
 
   g_myBootId = (uint16_t)(esp_random() & 0xFFFF);
   if (g_myBootId == 0) g_myBootId = 1;

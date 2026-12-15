@@ -67,25 +67,24 @@
 #define ENABLE_CAPTIVE_PORTAL   1
 
 /* ---------------------------------------------------------------------
- * 5. NODO SERVIDOR MICROSD 32 GB (Auto-detectado al arrancar!)
- *    Pon el modulo lector MicroSD SPI en UN solo nodo (usa los pines
- *    SPI que quedaron libres al quitar el nRF24L01+):
- *      ESP32-S3: SCK=12, MISO=13, MOSI=11, CS=10
- *    Si el nodo detecta la MicroSD al arrancar, se convierte en el
- *    "Servidor de Respaldo" de cuentas, mensajes (globales y privados)
- *    y telemetria, sincronizando automaticamente a los nodos que caigan.
- *    Si NO hay MicroSD conectada, arranca normal con LittleFS sin error.
+ * 5. NODO SERVIDOR MICROSD (Auto-detectado al arrancar en ranura SD_MMC)
+ *    En ESP32-S3 N16R8 usa la ranura MicroSD integrada SD_MMC 1-bit
+ *    (CMD=38, CLK=39, D0=40), dejando libre el bus FSPI (10/11/12/13)
+ *    para el radio LoRa SX1276 915 MHz sin colisiones de pines.
  * ------------------------------------------------------------------- */
 #define ENABLE_SD_SERVER        1
+#define ENABLE_SD_SPI_FALLBACK  0      // 0 = protege NSS(10) del SX1276; 1 = solo si usas lector SD SPI externo sin LoRa
 #define MAX_USERS_CACHE         48
 #define MAX_SAVED_MSGS_FS       60     // respaldo en LittleFS (sin SD)
 #define SYNC_BATCH_MSGS         15     // mensajes recientes enviados al resincronizar
 
 /* ---------------------------------------------------------------------
- * 6. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (COMENTADO/LISTO)
+ * 6. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (TCA9548A + Arduino Nano)
  * ------------------------------------------------------------------- */
-#define SIMULATE_SENSORS_BOOT   0
-#define ENABLE_I2C_PLUGPLAY     0      // Cambiar a 1 al conectar sensores I2C
+#ifndef ENABLE_I2C_PLUGPLAY
+#define ENABLE_I2C_PLUGPLAY     0      // Cambiar a 1 al conectar TCA9548A / sensores I2C
+#endif
+#define TCA9548A_ADDR           0x70   // Multiplexor I2C de 8 canales (A0=A1=A2=GND)
 
 //#define HAS_AHT20
 //#define HAS_BME280
@@ -141,10 +140,16 @@
   #define PIN_ADC_MQ135         33
   #define BOARD_NAME            "ESP32"
 #else
-  /* ESP32-S3 (N16R8) — Ranura MicroSD INTEGRADA (SD_MMC 1-bit) + respaldo SPI externo */
+  /* ESP32-S3 (N16R8) — Ranura MicroSD INTEGRADA (SD_MMC 1-bit) + Bus FSPI exclusivo LoRa SX1276 */
   #define PIN_SDMMC_CMD         38
   #define PIN_SDMMC_CLK         39
   #define PIN_SDMMC_D0          40
+  #define PIN_LORA_NSS          10
+  #define PIN_LORA_MOSI         11
+  #define PIN_LORA_SCK          12
+  #define PIN_LORA_MISO         13
+  #define PIN_LORA_RST          14
+  #define PIN_LORA_DIO0          9
   #define PIN_SD_SCK            12
   #define PIN_SD_MISO           13
   #define PIN_SD_MOSI           11

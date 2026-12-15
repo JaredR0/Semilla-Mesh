@@ -1,37 +1,46 @@
 /* =====================================================================
- *  i2c_plugplay.h  —  Arquitectura Plug-and-Play I2C para Sensores
+ *  i2c_plugplay.h  —  Arquitectura Plug-and-Play I2C para Sensores (v3.3)
  *
  *  ESTADO ACTUAL: IMPLEMENTADO Y DESACTIVADO (ENABLE_I2C_PLUGPLAY = 0)
- *  para que hoy puedas probar exclusivamente la red ESP-NOW sin hardware.
+ *  para probar exclusivamente la red ESP-NOW hasta soldar sensores.
  *
- *  COMO FUNCIONA CUANDO CONECTES SENSORES EN CARCASA MODULAR:
- *    Cada placa de sensor se conecta al mismo bus I2C (SDA=15, SCL=16,
- *    3.3V, GND) sin importar en que puerto fisico de la carcasa la pongas.
- *    El ESP32 escanea automaticamente el bus y reconoce:
+ *  SOPORTE AUTOMATICO CON Y SIN MULTIPLEXOR TCA9548A (0x70):
+ *    - Si detecta el TCA9548A (0x70), recorre automaticamente sus 8 canales
+ *      (CH0 = Arduino Nano 5V via traductor BSS138; CH1..CH7 = sensores 3.3V).
+ *    - Si NO hay TCA9548A conectado, escanea directamente el bus I2C primario
+ *      (SDA=GPIO 15, SCL=GPIO 16).
  *
- *    1) Sensores I2C nativos:
+ *  DISPOSITIVOS RECONOCIDOS AUTOMATICAMENTE:
+ *    1) Sensores I2C nativos (3.3 V):
  *       - 0x38      : AHT20 / AHT10 (Temperatura + Humedad)
- *       - 0x76/0x77 : BME280 / BMP280 (Presion + Temp + Humedad auto)
- *       - 0x68/0x69 : MPU-6050/6500/9250 (Vibracion, validando WHO_AM_I)
- *       - 0x68/0x51 : Modulo Reloj RTC (DS3231 en 0x68 si no es MPU,
- *                     o PCF8563 en 0x51 -> RECOMENDADO para evitar choque
- *                     de direccion 0x68 con MPU-6050!)
+ *       - 0x76/0x77 : BME280 / BMP280 (Presion + Temperatura + Humedad)
+ *       - 0x68/0x69 : MPU-6050/6500/9250 (Vibracion RMS, validando WHO_AM_I)
+ *       - 0x51/0x68 : Modulo Reloj RTC (PCF8563 en 0x51 o DS3231 en 0x68)
  *
- *    2) Sensores analogicos convertidos a I2C (chip ADS1115 en 0x48..0x4B):
- *       - 0x48 : Placa Ambiente/Aire (CH0=MQ135, CH1=UV ML8511, CH2=Bat)
- *       - 0x49 : Placa Agua          (CH0=pH PH4502C, CH1=Turbidez/TDS)
- *       - 0x4A : Placa Electrica     (CH0=ZMPT101B, CH1=ACS712)
+ *    2) Conversores ADC I2C ADS1115 (0x48..0x4B):
+ *       - 0x48 : Aire/UV (CH0=MQ135, CH1=ML8511)
+ *       - 0x49 : Agua    (CH0=pH PH4502C)
  *
- *    3) Placas inteligentes "Semilla-Bus" (estilo IEEE 1451 TEDS, 0x20..0x27):
- *       Cada plaquita lleva un micro esclavo I2C barato (ej. ATtiny85/816)
- *       que responde 8 bytes al leerlo:
- *         [0]=0x53('S'), [1]=sensorType, [2..3]=val1_x100, [4..5]=val2_x100,
- *         [6]=flags, [7]=checksum XOR.
- *       El ESP32 lo identifica y empieza a medir automaticamente!
+ *    3) Esclavos inteligentes "Semilla-Bus" (Arduino Nano 5V en 0x20..0x27):
+ *       Trama estandar de 8 bytes Little-Endian estilo IEEE 1451.4 TEDS:
+ *         [0]=0x53('S'), [1]=sensorType, [2..3]=val1 (int16 LE),
+ *         [4..5]=val2 (int16 LE), [6]=statusFlags (bit0=READY), [7]=XOR(0..6).
  * ===================================================================== */
 #pragma once
 #include <Arduino.h>
 #include "packet.h"
+
+// Codigos de sensor del protocolo "Semilla-Bus" (direcciones 0x20..0x27)
+enum SemillaBusSensorType : uint8_t {
+  SB_SOIL_OR_TH = 1,  // val1=hum_x100 (suelo o ambiente %), val2=temp_c100 (opcional)
+  SB_PRESSURE   = 2,  // val1=pres_hpa10
+  SB_AIR_MQ     = 3,  // val1=mq_mv (gases serie MQ en mV)
+  SB_AIR_PM     = 4,  // val1=pm25, val2=pm10
+  SB_WATER_PH   = 5,  // val1=ph_x100
+  SB_UV_LIGHT   = 6,  // val1=uv_x100
+  SB_ELEC_AC    = 7,  // val1=vrms_x10, val2=irms_x100
+  SB_VIB_HALL   = 8   // val1=vib_mg (vibracion o pulso Hall)
+};
 
 void    i2cPlugPlayBegin();
 void    i2cPlugPlayScan();                    // re-escaneo hot-plug

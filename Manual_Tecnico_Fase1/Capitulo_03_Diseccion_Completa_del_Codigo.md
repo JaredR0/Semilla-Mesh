@@ -66,7 +66,7 @@ Semilla_v2_ESPNOW/
 ├── storage.h / .cpp        -> Auto-detección SD_MMC (38/39/40) -> SPI -> LittleFS + NVS + Cuentas/Msgs
 ├── chat.h / .cpp           -> Buffer de mensajes en RAM, estados de entrega (✓ / ✓✓) y filtro DM
 ├── sensors.h / .cpp        -> Lectura de sensores locales (RMS AC 60 Hz, pH, UV, batería)
-├── i2c_plugplay.h / .cpp   -> Escáner automático de bus I2C, RTC y tarjetas esclavas Semilla-Bus (0x20)
+├── i2c_plugplay.h / .cpp   -> Escáner automático TCA9548A (0x70), sensores 3.3 V, RTC y Arduino Nano (0x20)
 ├── ble_bridge.h / .cpp     -> Servidor Bluetooth BLE GATT (Nordic UART, MTU 512, chunks de 180 B)
 ├── web_ui.h / .cpp         -> Despachador API REST unificado (sirve a BLE y HTTP), sesiones, roles y OTA
 └── app_bundle.h            -> Generado automáticamente: App Web comprimida GZIP + ícono PNG en PROGMEM
@@ -107,9 +107,8 @@ Semilla_App/
 ├── sync_to_esp32.py                    -> Empaquetador Python: HTML+CSS+JS -> GZIP + PNG -> app_bundle.h
 ├── capacitor.config.json & package.json-> Configuración para compilar el APK nativo de Android en GitHub Actions
 ├── android-plugin/
-│   ├── MainActivity.java               -> Registra los plugins nativos Java en Capacitor
-│   ├── SemillaBlePlugin.java           -> Escáner y cliente GATT Bluetooth BLE nativo de Android (MTU 512)
-│   └── SemillaWifiPlugin.java          -> Conexión local Wi-Fi asistida en Android
+│   ├── MainActivity.java               -> Registra el plugin nativo Java en Capacitor
+│   └── SemillaBlePlugin.java           -> Escáner y cliente GATT Bluetooth BLE nativo de Android (MTU 512)
 └── www/
     ├── index.html                      -> Estructura visual (Login/Cuenta/Instalar/Admin + Vistas por Rol)
     ├── styles.css                      -> Sistema de diseño oscuro responsivo + Safe Areas de iPhone Standalone

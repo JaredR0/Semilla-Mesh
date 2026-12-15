@@ -1,5 +1,5 @@
 /* =====================================================================
- *  web_ui.cpp  —  API REST Unificada (HTTP Wi-Fi + Bluetooth BLE) v3.0
+ *  web_ui.cpp  —  API REST Unificada (HTTP Wi-Fi + Bluetooth BLE) v3.3
  *
  *  Endpoints (funcionan IDENTICOS por HTTP Wi-Fi y por Bluetooth BLE!):
  *    GET  /                  -> App Semilla v3.0 comprimida GZIP (respaldo Safari iOS)
@@ -356,6 +356,7 @@ static String dispatchApi(const String &path, const String &tok,
     String j = "{\"ok\":true,\"token\":\""; j += newTok;
     j += "\",\"role\":\"user\",\"carnet\":"; appendJsonEscaped(j, carnet.c_str());
     j += ",\"name\":"; appendJsonEscaped(j, name.c_str());
+    j += ",\"perms\":" + String((int)UPERM_DEFAULT);
     j += ",\"desktopMonitor\":"; j += (!isMobile ? "true" : "false");
     j += ",\"nodeId\":" + String(meshMyId()) + "}";
     return j;
@@ -437,8 +438,8 @@ static String dispatchApi(const String &path, const String &tok,
     UserAccount ua;
     if (storageAuthUser(u.c_str(), p.c_str(), ua)) {
       g_loginFails = 0; g_loginLockUntil = 0;
+      uint8_t curP = (ua.perms & UPERM_EXPLICIT_BIT) ? (ua.perms & 0x0F) : UPERM_DEFAULT;
       if (optName.length() >= 2 && optName.length() < NODE_NAME_LEN && !optName.equals(ua.name)) {
-        uint8_t curP = (ua.perms & UPERM_EXPLICIT_BIT) ? (ua.perms & 0x0F) : UPERM_DEFAULT;
         storageUpsertUser(ua.carnet, optName.c_str(), ua.passHash, true, curP);
         meshBroadcastUser(ua.carnet, optName.c_str(), ua.passHash, curP, true);
         strncpy(ua.name, optName.c_str(), NODE_NAME_LEN - 1);
@@ -447,6 +448,7 @@ static String dispatchApi(const String &path, const String &tok,
       String j = "{\"ok\":true,\"token\":\""; j += newTok;
       j += "\",\"role\":\"user\",\"carnet\":"; appendJsonEscaped(j, ua.carnet);
       j += ",\"name\":"; appendJsonEscaped(j, ua.name);
+      j += ",\"perms\":" + String(curP);
       j += ",\"desktopMonitor\":"; j += (!isMobile ? "true" : "false");
       j += ",\"nodeId\":" + String(meshMyId()) + "}";
       return j;
@@ -604,7 +606,6 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"heap\":"         + String(ESP.getFreeHeap());
     j += ",\"freeFs\":"       + String(storageFreeBytes());
     j += ",\"pending\":"      + String(storagePending());
-    j += ",\"sim\":"          + String(sensorsGetSimMode() ? "true" : "false");
     j += ",\"policy\":"       + String(cfg.policyFlags);
     j += ",\"schedStart\":"   + String(cfg.schedStartMin);
     j += ",\"schedEnd\":"     + String(cfg.schedEndMin);

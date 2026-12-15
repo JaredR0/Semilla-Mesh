@@ -18,7 +18,7 @@
 #define SEMILLA_BLE_TX_UUID  "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 
 #define BLE_CHUNK_BYTES      180
-#define BLE_MAX_REQ_LEN      384
+#define BLE_MAX_REQ_LEN      640
 
 typedef struct {
   char line[BLE_MAX_REQ_LEN];

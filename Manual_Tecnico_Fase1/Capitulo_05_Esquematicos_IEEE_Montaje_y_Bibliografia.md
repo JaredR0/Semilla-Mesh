@@ -39,46 +39,44 @@ Resume cómo `Semilla_v2_ESPNOW.ino` inicializa memoria, criptografía, almacena
 
 ```mermaid
 flowchart TD
-    A["Reset / Encendido ESP32-S3"] --> B["setup(): Serial 115200 + NVS Config + BootId TRNG"]
-    B --> C["storageInit(): Montar LittleFS + SD_MMC 1-bit (GPIO 38/39/40) o Fallback SPI"]
+    A["Reset / Encendido ESP32-S3"] --> B["setup(): Serial 115200 + storageBegin() (LittleFS + SD_MMC 1-bit GPIO 38/39/40 + LORA_NSS=HIGH)"]
+    B --> C["sensorsBegin() + chatBegin() (cargar mensajes persistidos)"]
     C --> D{"¿Tarjeta MicroSD FAT32 detectada?"}
-    D -- "Sí" --> E["Activar Rol NODE_CAP_SD_HUB + Cargar /semilla/users.json y /messages.jsonl"]
-    D -- "No" --> F["Modo Nodo Estándar en Malla (Buffer circular en LittleFS / RAM)"]
-    E --> G["cryptoInit(): Clave maestra SHA-256 -> AES-256-GCM + mbedTLS + TRNG"]
+    D -- "Sí" --> E["Activar Rol Servidor SD Hub + Cargar /semilla/users.bin y /semilla/msgs.bin"]
+    D -- "No" --> F["Modo Nodo Estándar en Malla (Respaldo en LittleFS /users.bin y /msgs.bin)"]
+    E --> G["meshInitIdentity(): MAC -> nodeId (1..250) + NVS Config + BootId TRNG"]
     F --> G
-    G --> H["meshInit(): MAC -> nodeId + SoftAP Canal 1 + WIFI_PHY_MODE_11B 1 Mbps +19.5 dBm + ESP-NOW"]
-    H --> I["bleInit(): Servidor BLE GATT Nordic UART (MTU 512, WIFI_PS_MIN_MODEM)"]
-    I --> J["webInit(): Rutas REST + PWA GZIP PROGMEM + Protección OTA por contraseña"]
+    G --> H["webBegin(): SoftAP Semilla-X Canal 6 + Rutas REST + PWA GZIP PROGMEM + OTA Protegido"]
+    H --> I["meshBegin(): cryptoMeshInit() (SHA-256 -> AES-256-GCM) + ESP-NOW 802.11b 1 Mbps +19.5 dBm"]
+    I --> J["bleBridgeBegin(): Servidor BLE GATT Nordic UART (MTU 512, WIFI_PS_MIN_MODEM)"]
     J --> K["Lanzar Planificador FreeRTOS en Doble Núcleo"]
-    K --> L["Core 0: TaskNetwork (Prio 3, cada 5 ms) — meshTick() + bleTick()"]
-    K --> M["Core 0: TaskWeb (Prio 1, cada 5 ms) — servidor HTTP + SSE"]
-    K --> N["Core 1: TaskSensors (Prio 1, cada 100 ms) — Escaneo I2C TCA9548A + Telemetría"]
+    K --> L["Core 0: TaskNetwork (Prio 3, cada 10 ms) — meshTick() + Telemetría"]
+    K --> M["Core 0: TaskWeb (Prio 1, cada 5 ms) — webHandle() + bleBridgeHandle()"]
+    K --> N["Core 1: TaskSensors (Prio 2, cada 50 ms) — Escaneo I2C TCA9548A + Sensores"]
 ```
 
 ### 5.2.2 Pipeline Completo de Tramas `ESP-NOW`: Descifrado `AES-256-GCM`, Deduplicación, *Relay Jitter* y Colas `QoS`
 
 ```mermaid
 flowchart TD
-    RX["ISR Wi-Fi: onDataRecv() en RAM"] --> Q1["xQueueSend(qRxRaw) sin bloqueo"]
-    Q1 --> T["meshTick() en Core 0 desencola RxItem"]
-    T --> V1{"¿len >= 12 y protoVer == 0x33?"}
-    V1 -- "No" --> DROP1["Descartar trama inválida"]
-    V1 -- "Sí" --> CR{"¿Bit PFLAG_ENCRYPTED activo?"}
-    CR -- "Sí (Datos)" --> GCM["cryptoOpenPacket(): Verificar Tag GCM 12 B con AAD 11 B"]
+    RX["Callback Wi-Fi: onEspNowRecv()"] --> Q1["xQueueSend(qRxRaw) sin bloqueo"]
+    Q1 --> T["meshTick() en Core 0 desencola RawRxItem"]
+    T --> GCM["cryptoMeshOpen(): Validar magic=0x53, version=3 y Tag GCM 8 B con Token 4 B + AAD 11 B"]
     GCM --> AUTH{"¿Tag GCM auténtico?"}
-    AUTH -- "No (Alterado / Clave falsa)" --> DROP2["Incrementar rxAuthDrop y descartar"]
-    AUTH -- "Sí" --> DEDUP
-    CR -- "No (HELLO / ACK control)" --> DEDUP["Buscar (originId, bootId, seq) en DedupCache[160]"]
+    AUTH -- "No (Alterado / Clave falsa)" --> DROP2["Incrementar g_stats.authFailed y descartar"]
+    AUTH -- "Sí" --> SELF{"¿Eco propio (originId == myId)?"}
+    SELF -- "Sí" --> P_ACK["Confirmar ACK Pasivo en PendingQosSlot[6] (En malla) y terminar"]
+    SELF -- "No" --> DEDUP["Buscar (originId, bootId, seq) en DedupEntry[128]"]
     DEDUP --> DUP{"¿Ya visto antes?"}
-    DUP -- "Sí" --> P_ACK["Confirmar ACK Pasivo en PendingAck[24] y descartar copia"]
-    DUP -- "No" --> REG["Registrar en DedupCache + Actualizar Neighbor (RSSI EMA, PDR, Metros)"]
+    DUP -- "Sí" --> DDROP["Incrementar dupDropped y descartar copia"]
+    DUP -- "No" --> REG["Registrar en DedupEntry + Actualizar NodeRecord (RSSI, saltos, viaNodeId)"]
     REG --> DST{"¿Es para mí o Broadcast 0xFF?"}
-    DST -- "Sí" --> APP["Procesar Payload (Chat / Sensor / UserSync / AdminCmd) + Enviar PKT_ACK si unicast"]
-    DST -- "No / También Broadcast" --> TTL{"¿ttl > 1 y Nodo permitido?"}
+    DST -- "Sí" --> APP["Procesar Payload (Beacon / Chat / Telemetry / UserSync / AdminCmd / Ping) + PKT_ACK si MFLAG_NEED_ACK"]
+    DST -- "No / También Broadcast" --> TTL{"¿ttl > 0 y POL_RELAY permitido?"}
     TTL -- "No" --> END1["Fin de ciclo RX"]
-    TTL -- "Sí" --> JIT["Programar RelayItem con ttl-1 y Jitter aleatorio 6..28 ms (TRNG)"]
-    JIT --> QOS["Despachador QoS Estricto: Cola P0 (Control/Alerta) -> P1 (Chat/Sync) -> P2 (Telemetría)"]
-    QOS --> ENC["cryptoSealPacket() con nuevo Token TRNG 32-bit -> esp_now_send(FF:FF:FF:FF:FF:FF)"]
+    TTL -- "Sí" --> JIT["Agendar ForwardSlot con ttl-1, hops+1 y Jitter aleatorio 8..78 ms"]
+    JIT --> QOS["Despachador QoS Estricto: qTx[0] Crítico -> qTx[1] Alto -> qTx[2] Normal"]
+    QOS --> ENC["cryptoMeshSeal() con nuevo Token TRNG 32-bit -> esp_now_send(FF:FF:FF:FF:FF:FF)"]
 ```
 
 ### 5.2.3 Flujo Pre-Login de Instalación RF y Auto-Sincronización con `SD Hub`
@@ -89,33 +87,33 @@ sequenceDiagram
     participant N as Nodo Nuevo a Instalar
     participant M as Vecinos y Nodo SD Hub en Malla
 
-    U->>N: Abre pestaña pre-login "Instalar" (sin requerir cuenta aún)
-    loop Cada 1.2 segundos
-        N->>M: Emite PKT_HELLO (Canal 1, 802.11b 1 Mbps)
-        M-->>N: Responde PKT_HELLO con RSSI, capacidades y salto al SD Hub
-        U->>N: Consulta GET /api/install/survey (vía BLE GATT o HTTP)
-        N-->>U: RSSI suavizado (dBm), Distancia estimada (m), PDR (%) y Veredicto (0..3)
+    U->>N: Abre pestaña pre-login "Instalar" y pulsa "Medir RF" (POST /api/install/start)
+    loop Cada 600 ms
+        N->>M: Emite sonda PKT_PING cifrada (Canal 6, 802.11b 1 Mbps)
+        M-->>N: Responde PKT_PONG con RSSI y conteo de saltos
+        U->>N: Consulta GET /api/install (vía BLE GATT o HTTP)
+        N-->>U: RSSI medio (dBm), Distancia estimada (m), PDR (%), Jitter (dB) y Veredicto (0..3)
     end
-    Note over U,N: El instalador acerca o reubica el nodo hasta obtener Veredicto >= 2 (BUENO/EXCELENTE)
-    N->>M: Auto-disparo sin botón: envía PKT_SYNC_REQ (Cuentas + Historial)
-    M-->>N: SD Hub transmite PKT_USER_SYNC + mensajes recientes cifrados con AES-256-GCM
-    N-->>U: Badge verde "MALLA SINCRONIZADA" — Cuentas listas para iniciar sesión con Carnet
+    Note over U,N: El instalador acerca o reubica el nodo hasta obtener Veredicto >= 2 (ÓPTIMO/EXCELENTE)
+    N->>M: Auto-disparo sin botón: envía PKT_SYNC_REQ al SD Hub
+    M-->>N: SD Hub gotea PKT_USER_SYNC + mensajes recientes cifrados con AES-256-GCM
+    N-->>U: Estado verde "Sincronizado con la red" — Cuentas listas para iniciar sesión con Carnet
 ```
 
 ### 5.2.4 Despachador Dual `BLE GATT / HTTP` y Control de Roles y Permisos (`UPERM_*`)
 
 ```mermaid
 flowchart LR
-    A["App Móvil Android BLE / iPhone Bluefy o PWA"] --> B{"Transporte Activo"}
-    B -- "BLE GATT Nordic UART (Chunks 180 B)" --> D["dispatchApiRequest(method, path, token, body)"]
-    B -- "HTTP Local (Puerta Viewer PC / Fallback)" --> D
+    A["App Móvil Android BLE / iPhone Bluefy o PWA Standalone"] --> B{"Transporte Activo"}
+    B -- "BLE GATT Nordic UART (Chunks 180 B)" --> D["dispatchApi(path, tok, body, isMobile, code)"]
+    B -- "HTTP Local (Monitor PC / Wi-Fi Offline)" --> D
     D --> E{"Validar Sesión / Rol"}
-    E -- "Público Pre-Login" --> P1["/api/install/survey, /api/auth/login, /api/auth/register (Carnet 4-7 dígitos + Nombre letras + Check 409)"]
+    E -- "Público Pre-Login" --> P1["/api/install, /api/login, /api/register (Carnet 4-7 dígitos + Nombre letras + Check 409)"]
     E -- "Estudiante (Carnet)" --> P2{"Verificar Máscara UPERM_*"}
-    P2 -- "UPERM_VIEW_SENSORS" --> S1["Ver Dashboard de Sensores"]
-    P2 -- "UPERM_CHAT_READ / SEND" --> S2["Leer / Enviar Chat General"]
-    P2 -- "UPERM_PRIVATE_MSG" --> S3["Mensajes Privados por Carnet"]
-    E -- "Viewer PC" --> P3["Solo lectura de Dashboard (Configuración bloqueada)"]
+    P2 -- "UPERM_SENSORS (0x01)" --> S1["Ver Dashboard de Sensores"]
+    P2 -- "UPERM_CHAT_GEN (0x02) / TX (0x04)" --> S2["Leer / Enviar Chat General"]
+    P2 -- "UPERM_CHAT_DM (0x08)" --> S3["Mensajes Privados DM por Carnet"]
+    E -- "Monitor PC (viewer)" --> P3["Solo lectura de Sensores (Modo Admin bloqueado en PC)"]
     E -- "Admin (Landivar2026)" --> P4["Métricas RF + Distancia en Metros + Gestión/Borrado de Usuarios + Config Remota + OTA Protegido"]
 ```
 
@@ -259,7 +257,7 @@ Nunca sueldes todos los chips de golpe y conectes la batería esperando que todo
 | `ESP_ERR_INVALID_RESPONSE` al montar `MicroSD` | Tarjeta con tabla de particiones corrupta o `exFAT` (`> 32 GB`), o mal contacto en el zócalo `J4`. | Flashea `Formatear_SD_ESP32S3.ino` (que usa `SD_MMC` en `GPIO 38/39/40`), escribe `FORMATEAR` a `115200 baudios` y verifica espacio `FAT32`. |
 | El escáner `I²C` ve `0x70` (`TCA9548A`) pero NO ve `0x20` (`Arduino Nano`) | Olvidaste alimentar el pin `LV` (`+3.3 V`) o `HV` (`+5.0 V`) del `BSS138`, o cruzaste `A4 (SDA)` con `A5 (SCL)`. | Mide `3.3 V` en el pin `LV` del `BSS138` (compuerta de los MOSFETs); si `LV = 0 V`, $V_{GS} \le 0$ y los MOSFETs nunca conducen. |
 | Lecturas analógicas del `Arduino Nano` saltan erráticamente `±30` cuentas | Tierras (`GND`) separadas entre los sensores de `5 V`, el `Nano` y el `IP5310`, o falta `C1/C2`. | Verifica continuidad (`0.0–0.3 Ω`) entre el pin `GND` del `Arduino Nano`, `GND` del sensor y `GND` del `ESP32-S3` (unión en estrella). |
-| Paquetes `ESP-NOW` incrementan `rxAuthDrop` en Admin | Un nodo fue compilado con diferente clave maestra `MESH_MASTER_KEY_STR` en `crypto_mesh.h`. | Asegúrate de que todos los nodos de la misma malla compartan idéntico `MESH_MASTER_KEY_STR` y `MESH_PROTO_VER = 0x33`. |
+| Paquetes `ESP-NOW` incrementan `rechazados` (`authFail`) en Admin | Un nodo fue compilado con diferente clave maestra `MESH_NET_PSK` en `config.h`. | Asegúrate de que todos los nodos de la misma malla compartan idéntico `MESH_NET_PSK` y `MESH_PROTO_VERSION = 3`. |
 
 ---
 

@@ -1,5 +1,5 @@
 /* =====================================================================
- *  sensors.h  —  Capa de adquisicion (con correcciones + modo demo)
+ *  sensors.h  —  Capa de adquisicion fisica de sensores (v3.3, sin simulador)
  * ===================================================================== */
 #pragma once
 #include <Arduino.h>
@@ -9,7 +9,3 @@ void     sensorsBegin();
 void     sensorsRead(TelemetryPayload &out, uint8_t nodeId);
 void     sensorsPollFast();      // llamar cada ~50 ms (evita desborde UART PM)
 uint16_t readBatteryMv();
-
-// Modo simulacion (toggleable en vivo desde el Dashboard web)
-void     sensorsSetSimMode(bool enabled);
-bool     sensorsGetSimMode();
