@@ -177,6 +177,7 @@ void sensorsBegin() {
 #if defined(HAS_BME280) || defined(HAS_MPU6050) || defined(HAS_AHT20)
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.setClock(100000);
+  Wire.setTimeOut(40);
 #endif
 
 #ifdef HAS_AHT20
@@ -220,7 +221,7 @@ void sensorsBegin() {
   Serial.println("[SENS] H8300B UART iniciado");
 #endif
 
-  // Modulo I2C Plug-and-Play (desactivado cuando ENABLE_I2C_PLUGPLAY == 0)
+  // Modulo I2C Plug-and-Play (activo por defecto en config.h)
   i2cPlugPlayBegin();
 
   Serial.printf("[SENS] Capa de sensores lista (I2C-PnP=%s)\n",

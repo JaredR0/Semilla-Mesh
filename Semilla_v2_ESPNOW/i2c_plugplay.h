@@ -1,8 +1,9 @@
 /* =====================================================================
  *  i2c_plugplay.h  —  Arquitectura Plug-and-Play I2C para Sensores (v3.3)
  *
- *  ESTADO ACTUAL: IMPLEMENTADO Y DESACTIVADO (ENABLE_I2C_PLUGPLAY = 0)
- *  para probar exclusivamente la red ESP-NOW hasta soldar sensores.
+ *  ESTADO ACTUAL: ACTIVO POR DEFECTO (ENABLE_I2C_PLUGPLAY = 1 en config.h).
+ *  Seguro en nodos sin sensores conectados (escaneo hot-plug cada 10 s sin
+ *  bloquear ESP-NOW/BLE/SD_MMC ni saturar el Monitor Serial).
  *
  *  SOPORTE AUTOMATICO CON Y SIN MULTIPLEXOR TCA9548A (0x70):
  *    - Si detecta el TCA9548A (0x70), recorre automaticamente sus 8 canales

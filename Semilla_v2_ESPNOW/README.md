@@ -9,7 +9,7 @@ Firmware unificado *Zero-Config* para los micro-nodos **`ESP32-S3-WROOM-1 (N16R8
 - **Puente `Bluetooth BLE` (`ble_bridge.cpp`) + `SoftAP` Offline (`web_ui.cpp`):** coexistencia en una sola antena (`WIFI_PS_MIN_MODEM`) sirviendo el mismo motor API REST por `BLE GATT` (`MTU 512`, *chunks* de `180 B`) y por `http://192.168.4.1` (`PWA GZIP` en `PROGMEM` con ícono PNG para iPhone Standalone).
 - **Servidor de Respaldo `MicroSD` Integrado (`storage.cpp`):** autodetección prioritaria en la ranura `SD_MMC 1-bit` integrada (`CMD=38, CLK=39, D0=40`), manteniendo el bus `FSPI` (`GPIO 10..13`, `RST=14`, `DIO0=9`) libre y protegido (`NSS=HIGH`) para el radio `LoRa SX1276 915 MHz`.
 - **Modo `Instalar` Pre-Login con Auto-Sincronización:** medición RF en vivo cada `600 ms` y descarga automática de cuentas/mensajes al estabilizarse el enlace (`verdict >= 2`).
-- **Arquitectura `I²C Plug & Play` (`i2c_plugplay.cpp`):** lista para activarse con `#define ENABLE_I2C_PLUGPLAY 1` en `config.h`; detecta automáticamente el multiplexor **`TCA9548A` (`0x70`)** (o escanea el bus directo `SDA=15, SCL=16`), sensores nativos `3.3 V` (`BME280/BMP280`, `AHT20`, `MPU6050`, `RTC`) y esclavos **`Arduino Nano 5 V`** (`0x20..0x27`, protocolo `Semilla-Bus` de 8 bytes Little-Endian).
+- **Arquitectura `I²C Plug & Play` (`i2c_plugplay.cpp`):** activa por defecto (`ENABLE_I2C_PLUGPLAY 1`, hot-plug cada `10 s`, timeout `40 ms` y diagnóstico de bus atascado); detecta automáticamente el multiplexor **`TCA9548A` (`0x70`)** (o escanea el bus directo `SDA=15, SCL=16`), sensores nativos `3.3 V` (`BME280/BMP280`, `AHT20`, `MPU6050`, `RTC`) y esclavos **`Arduino Nano 5 V`** (`0x20..0x27`, protocolo `Semilla-Bus` de 8 bytes Little-Endian).
 
 ## Parámetros de Compilación en Arduino IDE
 

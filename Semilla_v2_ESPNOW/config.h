@@ -79,10 +79,12 @@
 #define SYNC_BATCH_MSGS         15     // mensajes recientes enviados al resincronizar
 
 /* ---------------------------------------------------------------------
- * 6. SENSORES — MODO SOLO-RED + PLUG-AND-PLAY I2C (TCA9548A + Arduino Nano)
+ * 6. SENSORES — PLUG-AND-PLAY I2C ACTIVO (TCA9548A + Arduino Nano)
+ *    Seguro incluso sin sensores conectados: no bloquea ni spamea Serial,
+ *    re-escanea hot-plug cada 10 s y detecta cables sueltos/cortos I2C.
  * ------------------------------------------------------------------- */
 #ifndef ENABLE_I2C_PLUGPLAY
-#define ENABLE_I2C_PLUGPLAY     0      // Cambiar a 1 al conectar TCA9548A / sensores I2C
+#define ENABLE_I2C_PLUGPLAY     1      // 1 = Plug-and-Play I2C activo (0 = desactivar bus I2C)
 #endif
 #define TCA9548A_ADDR           0x70   // Multiplexor I2C de 8 canales (A0=A1=A2=GND)
 
@@ -103,7 +105,7 @@
 #define BEACON_PERIOD_MS        4000UL
 #define TELEMETRY_PERIOD_MS     6000UL
 #define STATUS_PERIOD_MS        8000UL
-#define I2C_RESCAN_PERIOD_MS    15000UL
+#define I2C_RESCAN_PERIOD_MS    10000UL
 #define NODE_DEGRADED_MS        20000UL
 #define NODE_OFFLINE_MS         45000UL
 #define FORMAT_ON_BOOT          0

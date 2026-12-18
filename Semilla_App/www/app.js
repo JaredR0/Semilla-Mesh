@@ -645,8 +645,9 @@
     }
 
     const f = tel.flags || 0, cards = [];
+    const hasTemp = !!(f & 1) && (tel.temp !== 0 || (tel.hum === 0 && tel.pres === 0));
     if (f & 1) {
-      cards.push(sCard('Temperatura', tel.temp.toFixed(1), '&deg;C', (tel.temp / 50) * 100, '#38bdf8', 'I2C'));
+      if (hasTemp) cards.push(sCard('Temperatura', tel.temp.toFixed(1), '&deg;C', (tel.temp / 50) * 100, '#38bdf8', 'I2C'));
       if (tel.hum > 0) cards.push(sCard('Humedad', tel.hum.toFixed(1), '%', tel.hum, '#22d3ee'));
       if (tel.pres > 0) cards.push(sCard('Presion', tel.pres.toFixed(1), 'hPa', ((tel.pres - 700) / 400) * 100, '#818cf8'));
     }
@@ -667,7 +668,7 @@
       $('sparkBox').classList.add('hidden');
     } else {
       $('sensArea').innerHTML = `<div class="sgrid">${cards.join('')}</div>`;
-      if (hist.length >= 2) {
+      if (hasTemp && hist.length >= 2) {
         $('sparkBox').classList.remove('hidden');
         const mn = Math.min(...hist), mx = Math.max(...hist), sp = Math.max(0.5, mx - mn);
         $('sparkTitle').textContent = 'Tendencia Temperatura — ' + label;
