@@ -13,7 +13,7 @@
 | [`Semilla_Sensor_Nano/`](./Semilla_Sensor_Nano/) | **Firmware esclavo `I²C Semilla-Bus` (`0x20..0x27`) para `Arduino Nano / Pro Mini 5 V` (`ATmega328P`)**: 7 perfiles de sensores de `5 V` en 1 línea (humedad suelo, gas MQ, pH, UV, Hall/vibración, ultrasónico y prueba de banco), LED de actividad `I²C` y diagnóstico Serial `115200`. |
 | [`Semilla_App/`](./Semilla_App/) | **Aplicación Móvil y Web Unificada** (`PWA Standalone` sin barras de Safari en iPhone, `Bluefy BLE` en iOS y `Semilla-App.apk` nativo con `SemillaBlePlugin` en Android). |
 | [`Formatear_SD_ESP32S3/`](./Formatear_SD_ESP32S3/) | **Utilidad de formateo `FAT32`** directa desde la ranura `MicroSD` integrada del `ESP32-S3` (`SD_MMC 1-bit`: `CMD=38`, `CLK=39`, `D0=40`). |
-| [`Manual_Tecnico_Fase1/`](./Manual_Tecnico_Fase1/) | **Libro Técnico de Ingeniería (5 Capítulos + 4 Planos Esquemáticos `IEEE Std 315`)** con toda la física, electrónica, disección de código, lista de materiales (`BOM`), protocolo de montaje y 20 fuentes primarias verificadas. |
+| [`Manual_Tecnico_Fase1/`](./Manual_Tecnico_Fase1/) | **Libro Técnico de Ingeniería Completo ([`LIBRO_COMPLETO_SEMILLA_FASE1.md`](./Manual_Tecnico_Fase1/LIBRO_COMPLETO_SEMILLA_FASE1.md) en un solo archivo + 5 Capítulos + 4 Planos `IEEE Std 315`)** con toda la física RF, paquetes sin maestro, criptografía, código, electrónica, protocolo de montaje y 30 fuentes primarias verificadas. |
 | [`Paper_Red_Micro_Nodos.md`](./Paper_Red_Micro_Nodos.md) | Artículo base presentado en CONESCAPAN 2026 (referencia histórica de partida). |
 
 ---
