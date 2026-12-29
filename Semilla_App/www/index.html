@@ -130,7 +130,7 @@
         <div class="rfChartBox">
           <div class="meta" style="justify-content:space-between;margin-bottom:4px">
             <span><b>Senal RF en vivo</b></span>
-            <span>-62 / -76 / -85 dBm</span>
+            <span id="preRfScale">-62 / -76 / -85 dBm</span>
           </div>
           <svg id="preRfSvg" viewBox="0 0 360 110"></svg>
         </div>
@@ -281,8 +281,8 @@
 
         <div class="instSteps">
           <div class="istep"><b>1 &middot; Base</b>Enciende el Nodo 1 en el punto inicial.</div>
-          <div class="istep"><b>2 &middot; Camina</b>Lleva este nodo y mide en vivo cada 0.6 s.</div>
-          <div class="istep"><b>3 &middot; Zona Verde</b>Fijalo en OPTIMO (-62 a -76 dBm, PDR &ge;85%).</div>
+          <div class="istep"><b>2 &middot; Camina</b>Lleva este nodo y mide RF en vivo al caminar.</div>
+          <div class="istep"><b>3 &middot; Zona Verde</b>Fijalo en OPTIMO (zona verde, PDR &ge;80%).</div>
         </div>
 
         <div id="instBanner" class="instBanner">
@@ -297,7 +297,7 @@
         <div class="rfChartBox">
           <div class="meta" style="justify-content:space-between;margin-bottom:5px">
             <span><b>Senal RF en tiempo real</b></span>
-            <span>-62 / -76 / -85 dBm</span>
+            <span id="instRfScale">-62 / -76 / -85 dBm</span>
           </div>
           <svg id="rfSvg" viewBox="0 0 360 110"></svg>
         </div>

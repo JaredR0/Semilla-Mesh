@@ -540,7 +540,9 @@
   const fmtUp = s => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sc = s % 60; return h ? `${h}h ${m}m` : `${m}m ${sc}s`; };
   const minToTime = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const timeToMin = s => { const [h, m] = (s || '07:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
-  const rssiPct = r => r <= -100 ? 0 : r >= -45 ? 100 : Math.round((r + 100) * 100 / 55);
+  const rssiPct = (r, isLora = false) => isLora
+    ? (r <= -122 ? 0 : r >= -55 ? 100 : Math.round((r + 122) * 100 / 67))
+    : (r <= -100 ? 0 : r >= -45 ? 100 : Math.round((r + 100) * 100 / 55));
   const kpi = (v, l, s = '') => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const initials = name => (name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 
@@ -985,22 +987,35 @@
     const vd = id('preInstVerdict', 'instVerdict'); vd.textContent = v.title; vd.style.color = v.col;
     id('preInstAdvice', 'instAdvice').textContent = v.adv;
 
+    const isLora = !!r.loraOk;
+    const rssiSub = isLora
+      ? (r.loraRx > 0 ? `LoRa 915 · SNR ${r.loraSnr >= 0 ? '+' : ''}${r.loraSnr} dB` : 'LoRa 915 MHz')
+      : 'ESP-NOW 2.4 GHz';
     id('preInstKpis', 'instKpis').innerHTML =
-      kpi(r.avgRssi > -120 ? r.avgRssi + ' dBm' : 'Sin senal', 'RSSI Medio') +
+      kpi(r.avgRssi > -125 ? r.avgRssi + ' dBm' : 'Sin senal', 'RSSI Medio', rssiSub) +
       kpi(r.pdrPct + '%', 'Fidelidad PDR', `${r.replies}/${r.samples}`) +
       kpi('±' + r.jitterDb + ' dB', 'Estabilidad') +
       kpi(r.replies ? r.avgRttMs + ' ms' : '--', 'Latencia RTT', esc(r.anchorName));
 
     const hist = r.hist || [];
-    const yOf = dbm => 102 - ((Math.max(-105, Math.min(-40, dbm)) + 105) / 65) * 92;
-    const y62 = yOf(-62).toFixed(1), y76 = yOf(-76).toFixed(1), y85 = yOf(-85).toFixed(1);
-    let svg = `<rect x="0" y="0" width="360" height="${y62}" fill="rgba(56,189,248,0.08)"/>
-      <rect x="0" y="${y62}" width="360" height="${y76 - y62}" fill="rgba(16,185,129,0.1)"/>
-      <rect x="0" y="${y76}" width="360" height="${y85 - y76}" fill="rgba(245,158,11,0.09)"/>
-      <rect x="0" y="${y85}" width="360" height="${110 - y85}" fill="rgba(239,68,68,0.09)"/>
-      <line x1="0" y1="${y62}" x2="360" y2="${y62}" stroke="#38bdf8" stroke-dasharray="4,4" opacity="0.6"/>
-      <line x1="0" y1="${y76}" x2="360" y2="${y76}" stroke="#10b981" stroke-dasharray="4,4" opacity="0.7"/>
-      <line x1="0" y1="${y85}" x2="360" y2="${y85}" stroke="#ef4444" stroke-dasharray="4,4" opacity="0.7"/>`;
+    const scaleLbl = id('preRfScale', 'instRfScale');
+    if (scaleLbl) {
+      scaleLbl.textContent = isLora ? 'LoRa 915 · -82 / -103 / -114 dBm' : '2.4G · -62 / -76 / -85 dBm';
+    }
+    const minDb = isLora ? -126 : -105;
+    const maxDb = isLora ? -45  : -40;
+    const bTop  = isLora ? -82  : -62;
+    const bMid  = isLora ? -103 : -76;
+    const bLow  = isLora ? -114 : -85;
+    const yOf = dbm => 102 - ((Math.max(minDb, Math.min(maxDb, dbm)) - minDb) / (maxDb - minDb)) * 92;
+    const yTop = yOf(bTop).toFixed(1), yMid = yOf(bMid).toFixed(1), yLow = yOf(bLow).toFixed(1);
+    let svg = `<rect x="0" y="0" width="360" height="${yTop}" fill="rgba(56,189,248,0.08)"/>
+      <rect x="0" y="${yTop}" width="360" height="${yMid - yTop}" fill="rgba(16,185,129,0.1)"/>
+      <rect x="0" y="${yMid}" width="360" height="${yLow - yMid}" fill="rgba(245,158,11,0.09)"/>
+      <rect x="0" y="${yLow}" width="360" height="${110 - yLow}" fill="rgba(239,68,68,0.09)"/>
+      <line x1="0" y1="${yTop}" x2="360" y2="${yTop}" stroke="#38bdf8" stroke-dasharray="4,4" opacity="0.6"/>
+      <line x1="0" y1="${yMid}" x2="360" y2="${yMid}" stroke="#10b981" stroke-dasharray="4,4" opacity="0.7"/>
+      <line x1="0" y1="${yLow}" x2="360" y2="${yLow}" stroke="#ef4444" stroke-dasharray="4,4" opacity="0.7"/>`;
     if (hist.length >= 2) {
       const pts = hist.map((val, i) => `${((i / (hist.length - 1)) * 344 + 8).toFixed(1)},${yOf(val).toFixed(1)}`).join(' ');
       svg += `<polyline points="${pts}" fill="none" stroke="${v.col}" stroke-width="2.6" stroke-linecap="round"/>`;
@@ -1101,7 +1116,7 @@
     const r = await apiPost('/api/admin/node', { targetId: '0', newId: nid, name: nm });
     if (r.ok) {
       const rep = lastInstReport || { avgRssi: -127, pdrPct: 100, anchorName: 'Base' };
-      deployLog.unshift({ id: nid, name: nm, anchor: rep.anchorId ? `${rep.anchorName} (#${rep.anchorId})` : 'Base', rssi: rep.avgRssi > -120 ? rep.avgRssi : '--', pdr: rep.samples ? rep.pdrPct : 100 });
+      deployLog.unshift({ id: nid, name: nm, anchor: rep.anchorId ? `${rep.anchorName} (#${rep.anchorId})` : 'Base', rssi: rep.avgRssi > -125 ? rep.avgRssi : '--', pdr: rep.samples ? rep.pdrPct : 100 });
       localStorage.setItem('semilla_deploy_log', JSON.stringify(deployLog.slice(0, 20)));
       renderDeployLog();
       $('instSavedMsg').textContent = `Nodo #${nid} (${nm}) fijado en NVS.`;
@@ -1297,9 +1312,10 @@
       if (isAdm) {
         $('idLbl').textContent = `ID #${d.id}`;
         $('upLbl').textContent = `Activo ${fmtUp(d.up)}` + (d.hasTime ? ' · Reloj OK' : '');
+        const isLora = !!(d.lora && d.lora.ok);
         $('kpis').innerHTML =
           kpi(d.qos.total + 1, 'Nodos Red', `${d.qos.direct} directo(s)`) +
-          kpi(d.qos.avgRssi > -120 ? d.qos.avgRssi + ' dBm' : '--', 'Senal Media', d.qos.avgRssi > -120 ? rssiPct(d.qos.avgRssi) + '%' : 'Sin vecinos') +
+          kpi(d.qos.avgRssi > -125 ? d.qos.avgRssi + ' dBm' : '--', 'Senal Media', d.qos.avgRssi > -125 ? rssiPct(d.qos.avgRssi, isLora) + '%' : 'Sin vecinos') +
           kpi(d.qos.pdr + '%', 'PDR Radio', `${d.qos.relayed} relays`) +
           kpi((d.heap / 1024 | 0) + ' KB', 'RAM Libre', d.bleConn ? 'BLE OK' : 'Wi-Fi');
         renderSdBanner(d);

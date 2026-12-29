@@ -517,6 +517,14 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"synced\":"      + String(meshIsSynced() ? "true" : "false");
     j += ",\"userCount\":"   + String(storageUserCount());
     j += ",\"savedMsgs\":"   + String(storageSavedMsgCount());
+    {
+      LoraStatus ls;
+      transportGetLoraStatus(ls);
+      j += ",\"loraOk\":";   j += (ls.detected ? "true" : "false");
+      j += ",\"loraRssi\":"  + String((int)ls.lastRssi);
+      j += ",\"loraSnr\":"   + String((int)ls.lastSnr);
+      j += ",\"loraRx\":"    + String((unsigned long)ls.rxCount);
+    }
     j += ",\"hist\":[";
     for (uint8_t i = 0; i < r.histCount; i++) {
       if (i) j += ",";

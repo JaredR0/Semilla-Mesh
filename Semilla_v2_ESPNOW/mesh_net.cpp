@@ -108,8 +108,9 @@ static PingResult       g_pings[MAX_MESH_NODES];
 static uint16_t         g_lastPingId = 0;
 
 /* --- Estado de Modo Instalacion / Site-Survey RF en vivo ------------- */
-#define INSTALL_PROBE_MS    600UL
-#define INSTALL_IDLE_OFF_MS 25000UL
+#define INSTALL_PROBE_MS      600UL
+#define INSTALL_PROBE_LORA_MS 1100UL
+#define INSTALL_IDLE_OFF_MS   25000UL
 
 typedef struct {
   bool     valid;
@@ -1417,12 +1418,17 @@ void meshTick() {
     sendBeacon();
   }
 
-  // 5b. Sonda RF rapida del Modo Instalacion (cada 600 ms mientras este activo)
+  // 5b. Sonda RF rapida del Modo Instalacion (600 ms en ESP-NOW | 1100 ms con LoRa 915 MHz)
   if (g_instActive) {
+    LoraStatus lsInst;
+    transportGetLoraStatus(lsInst);
+    uint32_t probePeriod = lsInst.detected ? INSTALL_PROBE_LORA_MS : INSTALL_PROBE_MS;
+    int8_t   noReplyRssi = lsInst.detected ? -126 : -105;
+
     if (now - g_instTouchMs >= INSTALL_IDLE_OFF_MS) {
       g_instActive  = false;
       g_instCurOpen = false;
-    } else if (now - g_instLastTxMs >= INSTALL_PROBE_MS) {
+    } else if (now - g_instLastTxMs >= probePeriod) {
       // Cerrar muestra anterior en la ventana deslizante
       if (g_instCurOpen && xSemaphoreTake(muxNet, pdMS_TO_TICKS(50)) == pdTRUE) {
         g_instCur.valid = true;
@@ -1436,7 +1442,7 @@ void meshTick() {
       if (g_instCount >= 3 && !g_syncedOnce && (now - g_lastSyncReqMs >= 5000UL)) {
         InstallReport tmpRep;
         meshInstallGetReport(tmpRep);
-        if (tmpRep.verdict >= 2 || (tmpRep.replies >= 3 && tmpRep.pdrPct >= 80)) {
+        if (tmpRep.verdict >= 2 || (tmpRep.replies >= 3 && tmpRep.pdrPct >= 75)) {
           execSendSyncReq();
         }
       }
@@ -1445,7 +1451,7 @@ void meshTick() {
       g_instLastTxMs = now;
       g_instProbeId  = nextSeq();
       memset(&g_instCur, 0, sizeof(g_instCur));
-      g_instCur.rssi = -105;
+      g_instCur.rssi = noReplyRssi;
       g_instCurOpen  = true;
 
       MeshFrame f = {};
@@ -1772,17 +1778,22 @@ void meshInstallGetReport(InstallReport &out) {
   // Incluir muestra en curso si ya recibio respuesta para respuesta instantanea
   bool includeCur = (g_instCurOpen && g_instCur.gotReply);
 
+  LoraStatus lsRep;
+  transportGetLoraStatus(lsRep);
+  bool loraMode = lsRep.detected;
+  int8_t floorSentinel = loraMode ? -126 : -105;
+
   int32_t rssiSum = 0, rttSum = 0;
   int8_t  minR = 0, maxR = -127;
   uint8_t replies = 0;
   uint8_t lastAnchor = 0, lastHops = 0;
-  int8_t  lastRssi = -105;
+  int8_t  lastRssi = floorSentinel;
 
   uint8_t start = (cnt < INSTALL_WIN_LEN) ? 0 : g_instHead;
   for (uint8_t i = 0; i < cnt; i++) {
     uint8_t idx = (start + i) % INSTALL_WIN_LEN;
     const InstallSample &s = g_instWin[idx];
-    out.rssiHist[out.histCount++] = s.gotReply ? s.rssi : -105;
+    out.rssiHist[out.histCount++] = s.gotReply ? s.rssi : floorSentinel;
     if (s.gotReply) {
       replies++;
       rssiSum += s.rssi;
@@ -1832,19 +1843,35 @@ void meshInstallGetReport(InstallReport &out) {
       snprintf(out.anchorName, sizeof(out.anchorName), "Semilla-%u", lastAnchor);
     }
 
-    // Indice compuesto 0..100 (60% senal RSSI + 40% PDR en ventana corta)
-    int rssiScore = constrain(((int)out.avgRssi + 95) * 100 / 45, 0, 100);
-    out.score = (uint8_t)((rssiScore * 60 + (int)out.pdrPct * 40) / 100);
+    // Indice compuesto 0..100 y veredicto calibrado automaticamente por tecnologia RF
+    if (loraMode) {
+      // Escala LoRa SX1276 915 MHz (SF7 BW125: sensibilidad real hasta -123 dBm)
+      int rssiScore = constrain(((int)out.avgRssi + 122) * 100 / 62, 0, 100);
+      out.score = (uint8_t)((rssiScore * 60 + (int)out.pdrPct * 40) / 100);
 
-    // Veredicto de ingenieria para posicionamiento de nodos
-    if (out.pdrPct < 60 || out.avgRssi <= -85) {
-      out.verdict = 0;  // SIN ENLACE / DEMASIADO LEJOS
-    } else if (out.pdrPct < 85 || out.avgRssi <= -77 || out.jitterDb > 15) {
-      out.verdict = 1;  // LIMITE / INESTABLE — acércate unos metros
-    } else if (out.pdrPct >= 90 && out.avgRssi > -62 && out.anchorHops == 0) {
-      out.verdict = 3;  // EXCELENTE — muy cerca, puedes alejarte mas
+      if (out.pdrPct < 55 || out.avgRssi <= -114) {
+        out.verdict = 0;  // SIN ENLACE / BORDE DEL PISO DE RUIDO LORA
+      } else if (out.pdrPct < 80 || out.avgRssi <= -103 || out.jitterDb > 18) {
+        out.verdict = 1;  // LIMITE / INESTABLE — acércate unos metros
+      } else if (out.pdrPct >= 90 && out.avgRssi > -82 && out.anchorHops == 0) {
+        out.verdict = 3;  // EXCELENTE — muy cerca, puedes alejarte mucho mas
+      } else {
+        out.verdict = 2;  // OPTIMO — punto ideal para instalar en LoRa 915 MHz!
+      }
     } else {
-      out.verdict = 2;  // OPTIMO — punto ideal para instalar!
+      // Escala ESP-NOW 2.4 GHz (Wi-Fi 802.11b 1 Mbps: piso util ~-90 dBm)
+      int rssiScore = constrain(((int)out.avgRssi + 95) * 100 / 45, 0, 100);
+      out.score = (uint8_t)((rssiScore * 60 + (int)out.pdrPct * 40) / 100);
+
+      if (out.pdrPct < 60 || out.avgRssi <= -85) {
+        out.verdict = 0;  // SIN ENLACE / DEMASIADO LEJOS
+      } else if (out.pdrPct < 85 || out.avgRssi <= -77 || out.jitterDb > 15) {
+        out.verdict = 1;  // LIMITE / INESTABLE — acércate unos metros
+      } else if (out.pdrPct >= 90 && out.avgRssi > -62 && out.anchorHops == 0) {
+        out.verdict = 3;  // EXCELENTE — muy cerca, puedes alejarte mas
+      } else {
+        out.verdict = 2;  // OPTIMO — punto ideal para instalar!
+      }
     }
   } else {
     out.score   = 0;
