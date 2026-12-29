@@ -15,6 +15,6 @@ Firmware unificado *Zero-Config* para los micro-nodos **`ESP32-S3-WROOM-1 (N16R8
 
 - **Board:** `ESP32S3 Dev Module`
 - **Flash Size:** `16MB (128Mb)`
-- **Partition Scheme:** `16M Flash (3MB APP/9.9MB FATFS)`
+- **Partition Scheme:** `8M with spiffs (3MB APP/1.5MB SPIFFS)` *(requerido para montar `LittleFS` + mantener `OTA`)*
 - **PSRAM:** `OPI PSRAM`
 - **USB CDC On Boot:** `Enabled`

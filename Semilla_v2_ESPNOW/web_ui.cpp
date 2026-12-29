@@ -295,10 +295,13 @@ static String dispatchApi(const String &path, const String &tok,
     meshGetConfig(cfg);
     char name[NODE_NAME_LEN];
     meshGetMyName(name, sizeof(name));
+    LoraStatus ls;
+    transportGetLoraStatus(ls);
     String j = "{\"app\":\"Semilla Mesh API\",\"version\":\"3.3\"";
     j += ",\"id\":"              + String(meshMyId());
     j += ",\"name\":";           appendJsonEscaped(j, name);
     j += ",\"radio\":";          appendJsonEscaped(j, transportName());
+    j += ",\"loraOk\":"          + String(ls.detected ? "true" : "false");
     j += ",\"crypto\":\"AES-256-GCM\"";
     j += ",\"ch\":"              + String(transportChannel());
     j += ",\"ble\":"             + String(ENABLE_BLE_BRIDGE ? "true" : "false");
@@ -600,6 +603,20 @@ static String dispatchApi(const String &path, const String &tok,
     j += ",\"requireLogin\":" + String(cfg.requireLogin ? "true" : "false");
     j += ",\"radio\":";       appendJsonEscaped(j, transportName());
     j += ",\"ch\":"           + String(transportChannel());
+    {
+      LoraStatus ls;
+      transportGetLoraStatus(ls);
+      int32_t loraAge = (ls.rxCount > 0 && ls.lastRxMs > 0) ? (int32_t)((now - ls.lastRxMs) / 1000UL) : -1;
+      j += ",\"lora\":{\"ok\":"; j += (ls.detected ? "true" : "false");
+      j += ",\"ver\":"         + String(ls.regVersion);
+      j += ",\"tx\":"          + String((unsigned long)ls.txCount);
+      j += ",\"rx\":"          + String((unsigned long)ls.rxCount);
+      j += ",\"crcErr\":"      + String((unsigned long)ls.crcErrCount);
+      j += ",\"rssi\":"        + String((int)ls.lastRssi);
+      j += ",\"snr\":"         + String((int)ls.lastSnr);
+      j += ",\"age\":"         + String((long)loraAge);
+      j += "}";
+    }
     j += ",\"bleOn\":"        + String(ENABLE_BLE_BRIDGE ? "true" : "false");
     j += ",\"bleConn\":"      + String(bleBridgeConnected() ? "true" : "false");
     j += ",\"up\":"           + String(now / 1000UL);

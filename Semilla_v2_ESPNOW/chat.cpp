@@ -72,6 +72,21 @@ bool chatAdd(uint8_t from, uint16_t bootId, uint16_t msgId,
     }
   }
 
+  // En mensajes recuperados desde SD Hub (isSync), evitar duplicados visibles
+  // aunque el paquete viaje reenviado con nuevo encabezado de transporte multi-salto
+  if (isSync && text && text[0]) {
+    const char *fc = (fromCarnet && fromCarnet[0]) ? fromCarnet : "";
+    const char *tc = (toCarnet && toCarnet[0])     ? toCarnet   : "";
+    for (uint8_t i = 0; i < histCount; i++) {
+      if (strcmp(hist[i].text, text) == 0 &&
+          strcasecmp(hist[i].fromCarnet, fc) == 0 &&
+          strcasecmp(hist[i].toCarnet, tc) == 0) {
+        xSemaphoreGive(muxChat);
+        return false;
+      }
+    }
+  }
+
   dedup[dedupPos].from   = from;
   dedup[dedupPos].bootId = bootId;
   dedup[dedupPos].msgId  = msgId;

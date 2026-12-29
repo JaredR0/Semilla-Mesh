@@ -45,6 +45,15 @@ typedef struct __attribute__((packed)) {
   uint8_t  reserved;
 } SavedMessage;
 
+typedef struct __attribute__((packed)) {
+  uint8_t  nodeId;
+  uint8_t  isOffline;                // 1 = detectado caido, guardando delta en SD
+  uint16_t lastMsgIdx;               // ultimo indice de msgs.bin que tenia este nodo
+  uint16_t offlineAtIdx;             // indice exacto al momento de detectar la caida
+  uint8_t  lastUserCount;            // cuentas conocidas antes de caer
+  uint8_t  reserved;
+} NodeSyncCursor;
+
 bool     storageBegin();
 
 // Estado de la MicroSD 32 GB (Nodo Servidor)
@@ -71,10 +80,13 @@ bool     storageFindUser(const char *carnet, UserAccount &outUser);
 uint8_t  storageListUsers(UserAccount *outArr, uint8_t maxCount);
 uint8_t  storageUserCount();
 
-// Respaldo persistente de mensajes (Globales y Privados DM)
+// Respaldo persistente de mensajes (Globales y Privados DM) y cursores delta SD
 void     storageAppendMessage(const SavedMessage &m);
 uint16_t storageSavedMsgCount();
 uint8_t  storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount);
+bool     storageReadMessageAt(uint16_t index, SavedMessage &out);
+bool     storageGetCursor(uint8_t nodeId, NodeSyncCursor &out);
+void     storageUpdateCursor(const NodeSyncCursor &cur, bool persistNow = false);
 
 // Configuracion NVS
 void     storageLoadConfig(NodeConfig &cfg, const char *fallbackName);

@@ -127,6 +127,23 @@
     return res.data;
   }
 
+  function probePreLoginRadioInfo() {
+    apiGet('/api/info').then(info => {
+      if (!info) return;
+      const loraOk = !!info.loraOk;
+      if (bleConnected) {
+        $('bleBadge').textContent = loraOk ? 'BLE + LoRa 915' : 'BLE Activo';
+        $('bleDesc').textContent  = loraOk
+          ? `Radio activo: ${info.radio || 'ESP-NOW + LoRa 915MHz'}. Tu Wi-Fi e internet siguen activos.`
+          : `Radio activo: ${info.radio || 'ESP-NOW 2.4G'}. Puedes Instalar/Sincronizar o iniciar sesion abajo.`;
+      } else if (IS_LOCAL_ESP) {
+        $('localBadge').innerHTML = loraOk
+          ? '<b>Enlace Wi-Fi Local activo · Radio LoRa 915 MHz OK (100% sin internet).</b>'
+          : '<b>Enlace Wi-Fi Local activo con el ESP32-S3 (100% sin internet).</b>';
+      }
+    }).catch(() => {});
+  }
+
   function updateBleBanner() {
     const card = $('bleConnCard');
     if (bleConnected) {
@@ -191,6 +208,7 @@
         bleDevName   = webBleDevice.name || 'Semilla-BLE';
       }
       updateBleBanner();
+      if (bleConnected) probePreLoginRadioInfo();
     } catch (e) {
       showAuthErr('Conexion Bluetooth cancelada o no disponible.');
     }
@@ -210,6 +228,7 @@
   if (IS_LOCAL_ESP) {
     $('localBadge').classList.remove('hidden');
     $('bleConnCard').classList.add('hidden');
+    probePreLoginRadioInfo();
   } else if (!HAS_NATIVE_BLE && !HAS_WEB_BLE) {
     $('bleSafariHint').classList.remove('hidden');
   }
@@ -572,6 +591,46 @@
     if (!(pol & POL_RELAY)) out.push('<span class="chip warn">No repetidor</span>');
     if (!(pol & POL_ALWAYS)) out.push(`<span class="chip warn">${minToTime(schedStart)}-${minToTime(schedEnd)}</span>`);
     return out.join('');
+  }
+
+  /* --- Render Estado LoRa 915 MHz (Top Pill + Banner Admin) ---------- */
+  function renderLoraStatus(d, isAdm) {
+    const l = d.lora || null;
+    const pill = $('loraPill');
+    const pillTxt = $('loraPillTxt');
+    if (pill && pillTxt) {
+      if (l && l.ok) {
+        pill.className = 'pill on';
+        pillTxt.textContent = (l.rx > 0) ? `LoRa 915 · RX ${l.rx}` : 'LoRa 915 OK';
+      } else if (isAdm) {
+        pill.className = 'pill info';
+        pillTxt.textContent = 'Solo 2.4G';
+      } else {
+        pill.classList.add('hidden');
+      }
+    }
+    const bn = $('loraBanner');
+    if (!isAdm || !bn) return;
+    if (l && l.ok) {
+      bn.classList.remove('off');
+      $('loraTitle').textContent = 'Radio Hibrido: ESP-NOW + LoRa 915 MHz (SX1276)';
+      if (l.rx > 0) {
+        const snrStr = (l.snr >= 0 ? '+' : '') + l.snr + ' dB';
+        const ageStr = (l.age >= 0) ? ` · hace ${l.age}s` : '';
+        $('loraSub').textContent = `TX: ${l.tx} · RX: ${l.rx} · RSSI: ${l.rssi} dBm · SNR: ${snrStr}${ageStr}`;
+      } else {
+        $('loraSub').textContent = `TX: ${l.tx} · RX: 0 · Escuchando en 915.0 MHz (SF7 BW125 +17 dBm)`;
+      }
+      $('loraBadge').textContent = (l.rx > 0) ? 'LoRa ENLAZADO' : '915 MHz OK';
+      $('loraBadge').className   = 'pill on';
+    } else {
+      bn.classList.add('off');
+      const verHex = l ? ('0x' + Number(l.ver || 0).toString(16).toUpperCase().padStart(2, '0')) : '0x00';
+      $('loraTitle').textContent = 'Radio LoRa 915 MHz no detectado';
+      $('loraSub').textContent   = `Operando en ESP-NOW 2.4 GHz (RegVersion=${verHex})`;
+      $('loraBadge').textContent = 'Solo 2.4G';
+      $('loraBadge').className   = 'pill info';
+    }
   }
 
   /* --- Render SD Hub Banner (SOLO ADMIN) ----------------------------- */
@@ -1232,6 +1291,8 @@
       $('stTxt').textContent = isAdm
         ? (inMesh ? `EN MALLA · ${d.qos.total + 1} nodos` : 'BUSCANDO NODOS')
         : (inMesh ? 'En linea' : 'Conectando...');
+
+      renderLoraStatus(d, isAdm);
 
       if (isAdm) {
         $('idLbl').textContent = `ID #${d.id}`;

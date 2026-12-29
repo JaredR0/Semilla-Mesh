@@ -49,6 +49,11 @@
  * ------------------------------------------------------------------- */
 #define ENABLE_BLE_BRIDGE       1
 #define TRANSPORT_ESPNOW        1
+#define ENABLE_LORA_HYBRID      1      // 1 = Auto-detecta SX1276 915MHz en FSPI (GPIO 9..14) y opera en modo hibrido con ESP-NOW
+#define LORA_FREQ_HZ            915000000UL  // Banda ISM 915 MHz (Guatemala / Region 2)
+#define LORA_SYNC_WORD          0x53         // 'S' = palabra de sincronizacion privada Semilla (ignora LoRaWAN 0x34)
+#define LORA_TX_POWER_DBM       17           // +17 dBm en PA_BOOST (excelente alcance sin picos bruscos en 3.3V)
+#define ENABLE_LORA_LED         1      // 1 = LED RGB integrado (GPIO 48) indica estado y trafico LoRa
 #define MESH_WIFI_CHANNEL       6
 #define MESH_MAX_TTL            4
 #define MAX_MESH_NODES          16
@@ -120,6 +125,8 @@
 #define SD_USERS_FILE           "/semilla/users.bin"
 #define SD_MSGS_FILE            "/semilla/msgs.bin"
 #define SD_LOG_FILE             "/semilla/telemetry.csv"
+#define SD_CURSORS_FILE         "/semilla/cursors.bin"
+#define MAX_SYNC_CURSORS        32
 #define MAX_BUFFERED_PKTS       500
 
 /* ---------------------------------------------------------------------

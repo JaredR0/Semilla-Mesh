@@ -137,21 +137,69 @@ static volatile uint32_t g_phyTxFail = 0;
 static uint32_t         g_lastBeaconMs = 0;
 static uint32_t         g_lastFlushMs  = 0;
 
-/* --- Estado de sincronizacion con Nodo Servidor MicroSD 32GB --------- */
+/* --- Estado de sincronizacion delta estilo WhatsApp con SD Hub ------- */
+#define SYNC_QUEUE_SIZE 4
+
+typedef struct {
+  bool     active;
+  uint8_t  targetId;
+  bool     sendUsers;
+  uint16_t fromMsgIdx;
+  uint16_t toMsgIdx;
+} SyncJob;
+
 static uint8_t          g_sdHubId      = 0;
 static bool             g_syncedOnce   = false;
 static uint32_t         g_lastSyncReqMs = 0;
+static uint32_t         g_lastOfflineChkMs = 0;
 
-// Cola de goteo de sincronizacion (solo activa cuando ESTE nodo es Servidor SD)
+// Cola de sincronizacion dirigida por nodo (sin bombardear la malla)
+static SyncJob          g_syncQueue[SYNC_QUEUE_SIZE];
 static bool             g_hubSyncActive = false;
 static uint8_t          g_hubSyncTarget = MESH_DST_BROADCAST;
 static UserAccount      g_hubUsers[MAX_USERS_CACHE];
 static uint8_t          g_hubUserTotal  = 0;
 static uint8_t          g_hubUserIdx    = 0;
-static SavedMessage     g_hubMsgs[SYNC_BATCH_MSGS];
-static uint8_t          g_hubMsgTotal   = 0;
-static uint8_t          g_hubMsgIdx     = 0;
+static uint16_t         g_hubMsgCurIdx  = 0;
+static uint16_t         g_hubMsgEndIdx  = 0;
 static uint32_t         g_hubNextStepMs = 0;
+
+static void enqueueSyncJob(uint8_t targetId, bool sendUsers, uint16_t fromIdx, uint16_t toIdx) {
+  if (targetId == 0 || targetId == g_myId) return;
+  if (!sendUsers && fromIdx >= toIdx) return;
+
+  // Si ya estamos sincronizando a este nodo, extender su rango sin duplicar
+  if (g_hubSyncActive && g_hubSyncTarget == targetId) {
+    if (toIdx > g_hubMsgEndIdx) g_hubMsgEndIdx = toIdx;
+    return;
+  }
+  for (int i = 0; i < SYNC_QUEUE_SIZE; i++) {
+    if (g_syncQueue[i].active && g_syncQueue[i].targetId == targetId) {
+      if (sendUsers) g_syncQueue[i].sendUsers = true;
+      if (fromIdx < g_syncQueue[i].fromMsgIdx) g_syncQueue[i].fromMsgIdx = fromIdx;
+      if (toIdx   > g_syncQueue[i].toMsgIdx)   g_syncQueue[i].toMsgIdx   = toIdx;
+      return;
+    }
+  }
+  for (int i = 0; i < SYNC_QUEUE_SIZE; i++) {
+    if (!g_syncQueue[i].active) {
+      g_syncQueue[i].active     = true;
+      g_syncQueue[i].targetId   = targetId;
+      g_syncQueue[i].sendUsers  = sendUsers;
+      g_syncQueue[i].fromMsgIdx = fromIdx;
+      g_syncQueue[i].toMsgIdx   = toIdx;
+      return;
+    }
+  }
+}
+
+static bool isNodePendingSync(uint8_t nodeId) {
+  if (g_hubSyncActive && g_hubSyncTarget == nodeId) return true;
+  for (int i = 0; i < SYNC_QUEUE_SIZE; i++) {
+    if (g_syncQueue[i].active && g_syncQueue[i].targetId == nodeId) return true;
+  }
+  return false;
+}
 
 /* --- Callbacks de radio (driver Wi-Fi) ------------------------------- */
 static void onRadioRx(const uint8_t *srcMac, const uint8_t *data, size_t len, int8_t rssi) {
@@ -572,11 +620,50 @@ static void handleIncomingFrame(const MeshFrame &rx) {
             xSemaphoreGive(muxNet);
           }
 
-          // Auto-sincronizar si este nodo NO tiene SD y descubre el Nodo Servidor SD
-          if (b.hasSdHub && !storageHasSd() && !g_syncedOnce &&
-              (millis() - g_lastSyncReqMs > 8000UL)) {
-            g_syncedOnce = true;
+          // Si ESTE nodo es Servidor SD Hub: detectar regreso de semilla caida
+          // y despachar SOLO los mensajes exactos que pasaron desde su caida!
+          if (storageHasSd()) {
+            NodeSyncCursor cur = {};
+            bool hadCur = storageGetCursor(h.originId, cur);
+            uint16_t sdMsgs  = storageSavedMsgCount();
+            uint8_t  sdUsers = storageUserCount();
+            if (hadCur && cur.isOffline) {
+              uint16_t fromIdx = (b.savedMsgCount < cur.lastMsgIdx) ? b.savedMsgCount : cur.lastMsgIdx;
+              bool needUsers   = (sdUsers > b.userCount) || (sdUsers > cur.lastUserCount);
+              if (fromIdx < sdMsgs || needUsers) {
+                Serial.printf("[SD-HUB] Semilla #%u REGRESO! Enviando SOLO delta: %u msgs (#%u..#%u) + cuentas=%s\n",
+                              h.originId, (unsigned)(sdMsgs > fromIdx ? sdMsgs - fromIdx : 0),
+                              (unsigned)fromIdx, (unsigned)sdMsgs, needUsers ? "SI" : "NO");
+                enqueueSyncJob(h.originId, needUsers, fromIdx, sdMsgs);
+              } else {
+                cur.isOffline     = 0;
+                cur.lastMsgIdx    = sdMsgs;
+                cur.lastUserCount = sdUsers;
+                storageUpdateCursor(cur, true);
+                Serial.printf("[SD-HUB] Semilla #%u regreso al dia (0 mensajes perdidos)\n", h.originId);
+              }
+            } else if (!hadCur) {
+              cur.nodeId        = h.originId;
+              cur.isOffline     = 0;
+              cur.lastMsgIdx    = (b.savedMsgCount <= sdMsgs) ? b.savedMsgCount : sdMsgs;
+              cur.offlineAtIdx  = 0;
+              cur.lastUserCount = b.userCount;
+              storageUpdateCursor(cur, false);
+            }
+          }
+
+          // Auto-sincronizar P2P: si CUALQUIER vecino (con o sin MicroSD) tiene
+          // mas cuentas o mensajes que este nodo, solicitar sincronizacion
+          uint8_t  myUsers = storageUserCount();
+          uint16_t myMsgs  = storageSavedMsgCount();
+          bool peerHasMore = (b.userCount > myUsers) || (b.savedMsgCount > myMsgs);
+          bool firstHub    = b.hasSdHub && !storageHasSd() && !g_syncedOnce;
+          if ((peerHasMore || firstHub) &&
+              (g_lastSyncReqMs == 0 || (millis() - g_lastSyncReqMs > 8000UL))) {
+            g_lastSyncReqMs = millis();
             meshRequestHubSync();
+          } else if (!peerHasMore && (b.hasSdHub || b.userCount > 0)) {
+            g_syncedOnce = true;
           }
         }
         break;
@@ -643,8 +730,12 @@ static void handleIncomingFrame(const MeshFrame &rx) {
             uint8_t perms = (rawP & UPERM_EXPLICIT_BIT) ? (rawP & 0x0F) : UPERM_DEFAULT;
             if (!isAct) {
               storageDeleteUser(u.carnet);
+              Serial.printf("[SYNC-USR] Cuenta borrada: %s | Total=%u\n",
+                            u.carnet, storageUserCount());
             } else if (u.name[0]) {
               storageUpsertUser(u.carnet, u.name, u.passHash, true, perms);
+              Serial.printf("[SYNC-USR] Cuenta sincronizada: %s (%s) | Total=%u\n",
+                            u.carnet, u.name, storageUserCount());
             }
             g_syncedOnce = true;
           }
@@ -653,18 +744,28 @@ static void handleIncomingFrame(const MeshFrame &rx) {
       }
 
       case PKT_SYNC_REQ: {
-        // Si ESTE nodo tiene MicroSD (o respaldo) y recibe solicitud, inicia goteo
-        if ((storageHasSd() || storageSavedMsgCount() > 0 || storageUserCount() > 0) &&
-            !g_hubSyncActive) {
-          g_hubSyncTarget = h.originId;
-          g_hubUserTotal  = storageListUsers(g_hubUsers, MAX_USERS_CACHE);
-          g_hubUserIdx    = 0;
-          g_hubMsgTotal   = storageLoadRecentMessages(g_hubMsgs, SYNC_BATCH_MSGS);
-          g_hubMsgIdx     = 0;
-          g_hubSyncActive = (g_hubUserTotal > 0 || g_hubMsgTotal > 0);
-          g_hubNextStepMs = millis() + 120;
-          Serial.printf("[SYNC-HUB] Sincronizando N#%u (%u cuentas, %u mensajes)\n",
-                        h.originId, g_hubUserTotal, g_hubMsgTotal);
+        // Responder solo con el delta exacto (cuentas faltantes + mensajes desde knownMsgs/cursor)
+        SyncReqPayload req = {};
+        if (rx.payloadLen >= sizeof(SyncReqPayload)) {
+          memcpy(&req, rx.payload, sizeof(req));
+        }
+        uint8_t  myUsers = storageUserCount();
+        uint16_t myMsgs  = storageSavedMsgCount();
+        uint16_t fromIdx = req.knownMsgs;
+        if (storageHasSd()) {
+          NodeSyncCursor cur = {};
+          if (storageGetCursor(h.originId, cur) && cur.isOffline && cur.lastMsgIdx < fromIdx) {
+            fromIdx = cur.lastMsgIdx;
+          }
+        }
+        bool sendUsers = (myUsers > req.knownUsers);
+        bool sendMsgs  = (myMsgs > fromIdx);
+
+        if (sendUsers || sendMsgs) {
+          enqueueSyncJob(h.originId, sendUsers, fromIdx, myMsgs);
+          Serial.printf("[SYNC-HUB] Encolado delta para N#%u (%s | msgs #%u..#%u)\n",
+                        h.originId, sendUsers ? "cuentas+msgs" : "solo msgs",
+                        (unsigned)fromIdx, (unsigned)myMsgs);
         }
         break;
       }
@@ -856,7 +957,9 @@ static void execSendChat(const NetCmd &cmd) {
   enqueueTx(f);
 }
 
-static void execSendUserSync(const UserSyncPayload &u, uint8_t dstId = MESH_DST_BROADCAST) {
+static void execSendUserSync(const UserSyncPayload &u,
+                             uint8_t dstId = MESH_DST_BROADCAST,
+                             bool withRetries = true) {
   MeshFrame f = {};
   f.hdr.magic     = MESH_MAGIC;
   f.hdr.version   = MESH_PROTO_VERSION;
@@ -871,6 +974,20 @@ static void execSendUserSync(const UserSyncPayload &u, uint8_t dstId = MESH_DST_
   memcpy(f.payload, &u, sizeof(u));
   f.payloadLen = sizeof(u);
   dedupCheckAndAdd(f.hdr.originId, f.hdr.bootId, f.hdr.seq);
+
+  if (withRetries) {
+    for (int i = 0; i < PENDING_QOS_SIZE; i++) {
+      if (!g_pending[i].active) {
+        g_pending[i].active         = true;
+        g_pending[i].retriesLeft    = 2;
+        g_pending[i].gotPassiveAck  = false;
+        g_pending[i].gotExplicitAck = false;
+        g_pending[i].nextRetryMs    = millis() + QOS_ACK_TIMEOUT_MS;
+        g_pending[i].frame          = f;
+        break;
+      }
+    }
+  }
   enqueueTx(f);
 }
 
@@ -883,7 +1000,7 @@ static void execSendSyncReq() {
   f.hdr.qos       = QOS_HIGH;
   f.hdr.originId  = g_myId;
   f.hdr.lastHopId = g_myId;
-  f.hdr.dstId     = (g_sdHubId > 0) ? g_sdHubId : MESH_DST_BROADCAST;
+  f.hdr.dstId     = MESH_DST_BROADCAST;
   f.hdr.ttl       = MESH_MAX_TTL;
   f.hdr.bootId    = g_myBootId;
   f.hdr.seq       = nextSeq();
@@ -1182,6 +1299,9 @@ void meshTick() {
     ESP.restart();
   }
 
+  // Servicio no bloqueante del transceptor LoRa SX1276 + LED indicador
+  transportTick();
+
   // 0. Comandos desde API REST / BLE
   NetCmd cmd;
   while (qCmd && xQueueReceive(qCmd, &cmd, 0) == pdTRUE) {
@@ -1389,7 +1509,85 @@ void meshTick() {
     }
   }
 
-  // 6b. Goteo de sincronizacion del Nodo Servidor MicroSD hacia nodos recuperados
+  // 6b. Watchdog de caidas en SD Hub (cada 2 s): detecta que semilla se cayo y guarda su cursor
+  if (storageHasSd() && (now - g_lastOfflineChkMs >= 2000UL)) {
+    g_lastOfflineChkMs = now;
+    uint16_t sdMsgs  = storageSavedMsgCount();
+    uint8_t  sdUsers = storageUserCount();
+    uint8_t  ids[MAX_MESH_NODES];
+    uint32_t seen[MAX_MESH_NODES];
+    uint16_t nodeMsgs[MAX_MESH_NODES];
+    uint8_t  nodeUsrs[MAX_MESH_NODES];
+    uint8_t  cnt = 0;
+
+    if (muxNet && xSemaphoreTake(muxNet, pdMS_TO_TICKS(40)) == pdTRUE) {
+      for (int i = 0; i < MAX_MESH_NODES; i++) {
+        if (g_nodes[i].active && g_nodes[i].nodeId != 0) {
+          ids[cnt]      = g_nodes[i].nodeId;
+          seen[cnt]     = g_nodes[i].lastSeenMs;
+          nodeMsgs[cnt] = g_nodes[i].savedMsgCount;
+          nodeUsrs[cnt] = g_nodes[i].userCount;
+          cnt++;
+        }
+      }
+      xSemaphoreGive(muxNet);
+    }
+
+    for (uint8_t i = 0; i < cnt; i++) {
+      NodeSyncCursor cur = {};
+      bool exists = storageGetCursor(ids[i], cur);
+      uint16_t realNodeMsgs = (nodeMsgs[i] <= sdMsgs) ? nodeMsgs[i] : sdMsgs;
+      if (!exists) {
+        cur.nodeId        = ids[i];
+        cur.isOffline     = 0;
+        cur.lastMsgIdx    = realNodeMsgs;
+        cur.offlineAtIdx  = 0;
+        cur.lastUserCount = nodeUsrs[i];
+      }
+      bool dropped = (now - seen[i]) >= NODE_OFFLINE_MS;
+      if (dropped) {
+        if (!cur.isOffline) {
+          cur.isOffline    = 1;
+          cur.offlineAtIdx = cur.lastMsgIdx;
+          storageUpdateCursor(cur, true); // guarda en /semilla/cursors.bin de la MicroSD
+          Serial.printf("[SD-HUB] Semilla #%u CAIDA detectada -> cursor fijado en msg #%u (respaldando delta en SD)\n",
+                        cur.nodeId, (unsigned)cur.offlineAtIdx);
+        }
+      } else if (!cur.isOffline && !isNodePendingSync(ids[i])) {
+        // Semilla en linea: actualizar cursor con el conteo REAL confirmado por su beacon
+        if (cur.lastMsgIdx != realNodeMsgs || cur.lastUserCount != nodeUsrs[i] || !exists) {
+          cur.lastMsgIdx    = realNodeMsgs;
+          cur.lastUserCount = nodeUsrs[i];
+          storageUpdateCursor(cur, false);
+        }
+      }
+    }
+  }
+
+  // 6c. Despachador de cola delta (sin bombardear la red: solo cuentas/mensajes faltantes al nodo caido)
+  if (!g_hubSyncActive) {
+    for (int i = 0; i < SYNC_QUEUE_SIZE; i++) {
+      if (g_syncQueue[i].active) {
+        SyncJob job = g_syncQueue[i];
+        g_syncQueue[i].active = false;
+        g_hubSyncTarget = job.targetId;
+        g_hubUserTotal  = job.sendUsers ? storageListUsers(g_hubUsers, MAX_USERS_CACHE) : 0;
+        g_hubUserIdx    = 0;
+        g_hubMsgCurIdx  = job.fromMsgIdx;
+        g_hubMsgEndIdx  = job.toMsgIdx;
+        g_hubSyncActive = (g_hubUserTotal > 0 || g_hubMsgCurIdx < g_hubMsgEndIdx);
+        g_hubNextStepMs = now + (storageHasSd() ? 90UL : (uint32_t)random(180, 420));
+        if (g_hubSyncActive) {
+          Serial.printf("[SYNC-HUB] Iniciando envio dirigido a N#%u (%u cuentas, %u msgs desde #%u)\n",
+                        g_hubSyncTarget, (unsigned)g_hubUserTotal,
+                        (unsigned)(g_hubMsgEndIdx > g_hubMsgCurIdx ? g_hubMsgEndIdx - g_hubMsgCurIdx : 0),
+                        (unsigned)g_hubMsgCurIdx);
+          break;
+        }
+      }
+    }
+  }
+
   if (g_hubSyncActive && (int32_t)(now - g_hubNextStepMs) >= 0) {
     g_hubNextStepMs = now + 160UL;
     if (g_hubUserIdx < g_hubUserTotal) {
@@ -1400,35 +1598,51 @@ void meshTick() {
       uint8_t p  = g_hubUsers[g_hubUserIdx].perms;
       if ((p & UPERM_EXPLICIT_BIT) == 0) p = UPERM_DEFAULT | UPERM_EXPLICIT_BIT;
       u.flags    = 1U | ((uint16_t)p << 8);
-      execSendUserSync(u, g_hubSyncTarget);
+      // Cuentas por broadcast para mantener a toda la malla coherente
+      execSendUserSync(u, MESH_DST_BROADCAST, false);
       g_hubUserIdx++;
-    } else if (g_hubMsgIdx < g_hubMsgTotal) {
-      const SavedMessage &sm = g_hubMsgs[g_hubMsgIdx++];
-      MeshFrame f = {};
-      f.hdr.magic     = MESH_MAGIC;
-      f.hdr.version   = MESH_PROTO_VERSION;
-      f.hdr.type      = PKT_CHAT;
-      f.hdr.qos       = QOS_NORMAL;
-      f.hdr.originId  = sm.originId;
-      f.hdr.lastHopId = g_myId;
-      f.hdr.dstId     = g_hubSyncTarget;
-      f.hdr.ttl       = MESH_MAX_TTL;
-      f.hdr.bootId    = sm.bootId;
-      f.hdr.seq       = sm.msgId;
+    } else if (g_hubMsgCurIdx < g_hubMsgEndIdx) {
+      SavedMessage sm = {};
+      if (storageReadMessageAt(g_hubMsgCurIdx, sm)) {
+        MeshFrame f = {};
+        f.hdr.magic     = MESH_MAGIC;
+        f.hdr.version   = MESH_PROTO_VERSION;
+        f.hdr.type      = PKT_CHAT;
+        f.hdr.qos       = QOS_NORMAL;
+        // Encabezado fresco del Hub para cruzar saltos intermedios sin que g_dedup lo descarte
+        f.hdr.originId  = g_myId;
+        f.hdr.lastHopId = g_myId;
+        f.hdr.dstId     = g_hubSyncTarget; // dirigido SOLO a la semilla que se cayo!
+        f.hdr.ttl       = MESH_MAX_TTL;
+        f.hdr.bootId    = g_myBootId;
+        f.hdr.seq       = nextSeq();
 
-      ChatPayload c = {};
-      strncpy(c.fromCarnet, sm.fromCarnet, CARNET_LEN - 1);
-      strncpy(c.toCarnet,   sm.toCarnet,   CARNET_LEN - 1);
-      strncpy(c.senderName, sm.senderName, NODE_NAME_LEN - 1);
-      strncpy(c.text,       sm.text,       CHAT_TEXT_LEN - 1);
-      c.isSos  = sm.isSos;
-      c.isSync = 1;
-      memcpy(f.payload, &c, sizeof(c));
-      f.payloadLen = sizeof(c);
-      enqueueTx(f);
+        ChatPayload c = {};
+        strncpy(c.fromCarnet, sm.fromCarnet, CARNET_LEN - 1);
+        strncpy(c.toCarnet,   sm.toCarnet,   CARNET_LEN - 1);
+        strncpy(c.senderName, sm.senderName, NODE_NAME_LEN - 1);
+        strncpy(c.text,       sm.text,       CHAT_TEXT_LEN - 1);
+        c.isSos  = sm.isSos;
+        c.isSync = 1;
+        memcpy(f.payload, &c, sizeof(c));
+        f.payloadLen = sizeof(c);
+        dedupCheckAndAdd(f.hdr.originId, f.hdr.bootId, f.hdr.seq);
+        enqueueTx(f);
+      }
+      g_hubMsgCurIdx++;
     } else {
+      if (storageHasSd() && g_hubSyncTarget != MESH_DST_BROADCAST) {
+        NodeSyncCursor cur = {};
+        storageGetCursor(g_hubSyncTarget, cur);
+        cur.nodeId        = g_hubSyncTarget;
+        cur.isOffline     = 0;
+        cur.lastMsgIdx    = g_hubMsgEndIdx;
+        cur.lastUserCount = storageUserCount();
+        storageUpdateCursor(cur, true);
+      }
+      Serial.printf("[SYNC-HUB] Semilla #%u sincronizada al dia (cursor=#%u).\n",
+                    g_hubSyncTarget, (unsigned)g_hubMsgEndIdx);
       g_hubSyncActive = false;
-      Serial.println("[SYNC-HUB] Sincronizacion completada.");
     }
   }
 }

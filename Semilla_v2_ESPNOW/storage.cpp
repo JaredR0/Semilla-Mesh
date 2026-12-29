@@ -27,6 +27,9 @@ static uint16_t          g_savedMsgCount = 0;
 static UserAccount       g_users[MAX_USERS_CACHE];
 static uint8_t           g_userCount = 0;
 
+static NodeSyncCursor    g_cursors[MAX_SYNC_CURSORS];
+static uint8_t           g_cursorCount = 0;
+
 #if CONFIG_IDF_TARGET_ESP32
   static SPIClass spiSD(VSPI);
 #else
@@ -89,15 +92,7 @@ static void loadUsersFromFsUnlocked(fs::FS &fs, const char *path) {
 }
 
 static void persistUsersUnlocked() {
-  if (fsOk) {
-    File f = LittleFS.open(USERS_FILE, "w");
-    if (f) {
-      for (uint8_t i = 0; i < g_userCount; i++) {
-        f.write((const uint8_t *)&g_users[i], sizeof(UserAccount));
-      }
-      f.close();
-    }
-  }
+  // Si hay MicroSD activa, guardar exclusivamente en SD para no llenar la flash interna
   if (sdOk && sdFS) {
     if (!sdFS->exists(SD_DIR)) sdFS->mkdir(SD_DIR);
     File f = sdFS->open(SD_USERS_FILE, FILE_WRITE);
@@ -107,7 +102,55 @@ static void persistUsersUnlocked() {
       }
       f.close();
     }
+    return;
   }
+  if (fsOk) {
+    File f = LittleFS.open(USERS_FILE, "w");
+    if (f) {
+      for (uint8_t i = 0; i < g_userCount; i++) {
+        f.write((const uint8_t *)&g_users[i], sizeof(UserAccount));
+      }
+      f.close();
+    }
+  }
+}
+
+static void loadCursorsUnlocked() {
+  g_cursorCount = 0;
+  memset(g_cursors, 0, sizeof(g_cursors));
+  if (!sdOk || !sdFS || !sdFS->exists(SD_CURSORS_FILE)) return;
+  File f = sdFS->open(SD_CURSORS_FILE, FILE_READ);
+  if (!f) return;
+  while (g_cursorCount < MAX_SYNC_CURSORS &&
+         f.read((uint8_t *)&g_cursors[g_cursorCount], sizeof(NodeSyncCursor)) == sizeof(NodeSyncCursor)) {
+    if (g_cursors[g_cursorCount].nodeId != 0) g_cursorCount++;
+  }
+  f.close();
+}
+
+static void persistCursorsUnlocked() {
+  if (!sdOk || !sdFS) return;
+  if (!sdFS->exists(SD_DIR)) sdFS->mkdir(SD_DIR);
+  File f = sdFS->open(SD_CURSORS_FILE, FILE_WRITE);
+  if (!f) return;
+  for (uint8_t i = 0; i < g_cursorCount; i++) {
+    f.write((const uint8_t *)&g_cursors[i], sizeof(NodeSyncCursor));
+  }
+  f.close();
+}
+
+static void copyFileUnlocked(fs::FS &srcFs, const char *srcPath, fs::FS &dstFs, const char *dstPath) {
+  File src = srcFs.open(srcPath, FILE_READ);
+  if (!src) return;
+  File dst = dstFs.open(dstPath, FILE_WRITE);
+  if (!dst) { src.close(); return; }
+  uint8_t buf[256];
+  while (src.available()) {
+    size_t n = src.read(buf, sizeof(buf));
+    if (n > 0) dst.write(buf, n);
+  }
+  dst.close();
+  src.close();
 }
 
 /* ------------------------------------------------------------------ */
@@ -192,8 +235,32 @@ bool storageBegin() {
 
   g_userCount = 0;
   memset(g_users, 0, sizeof(g_users));
+  bool hadFsUsers = fsOk && LittleFS.exists(USERS_FILE);
   if (fsOk) loadUsersFromFsUnlocked(LittleFS, USERS_FILE);
-  if (sdOk && sdFS) loadUsersFromFsUnlocked(*sdFS, SD_USERS_FILE);
+  if (sdOk && sdFS) {
+    loadUsersFromFsUnlocked(*sdFS, SD_USERS_FILE);
+    // Migracion automatica LittleFS -> MicroSD al insertar una SD para liberar flash interna
+    if (hadFsUsers && g_userCount > 0) {
+      persistUsersUnlocked();
+      LittleFS.remove(USERS_FILE);
+      Serial.printf("[SD] Migradas %u cuentas de LittleFS -> MicroSD\n", g_userCount);
+    }
+    if (fsOk && LittleFS.exists(MSGS_FILE)) {
+      if (!sdFS->exists(SD_MSGS_FILE)) {
+        copyFileUnlocked(LittleFS, MSGS_FILE, *sdFS, SD_MSGS_FILE);
+        Serial.println("[SD] Migrado historial de mensajes LittleFS -> MicroSD");
+      }
+      LittleFS.remove(MSGS_FILE);
+    }
+    if (fsOk && LittleFS.exists(LOG_FILE)) {
+      if (!sdFS->exists(SD_LOG_FILE)) {
+        copyFileUnlocked(LittleFS, LOG_FILE, *sdFS, SD_LOG_FILE);
+        Serial.println("[SD] Migrado datalog CSV LittleFS -> MicroSD");
+      }
+      LittleFS.remove(LOG_FILE);
+    }
+    loadCursorsUnlocked();
+  }
 
   // Contar mensajes respaldados
   g_savedMsgCount = 0;
@@ -307,6 +374,15 @@ static void writeCsvLine(File &f, bool writeHdr, const StorageRecord &rec) {
 void storageLogCsv(const StorageRecord &rec) {
   if (!lockFS()) return;
 
+  // Si hay MicroSD activa, escribir SOLO en la MicroSD para no llenar la flash interna
+  if (sdOk && sdFS) {
+    bool nuevo = !sdFS->exists(SD_LOG_FILE);
+    File f = sdFS->open(SD_LOG_FILE, FILE_APPEND);
+    if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
+    unlockFS();
+    return;
+  }
+
   if (fsOk) {
     if (LittleFS.exists(LOG_FILE)) {
       File chk = LittleFS.open(LOG_FILE, "r");
@@ -316,13 +392,6 @@ void storageLogCsv(const StorageRecord &rec) {
     }
     bool nuevo = !LittleFS.exists(LOG_FILE);
     File f = LittleFS.open(LOG_FILE, "a");
-    if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
-  }
-
-  // Respaldo masivo en MicroSD (sin limite de 512 KB!)
-  if (sdOk && sdFS) {
-    bool nuevo = !sdFS->exists(SD_LOG_FILE);
-    File f = sdFS->open(SD_LOG_FILE, FILE_APPEND);
     if (f) { writeCsvLine(f, nuevo, rec); f.close(); }
   }
 
@@ -463,6 +532,7 @@ uint8_t storageUserCount() { return g_userCount; }
 void storageAppendMessage(const SavedMessage &m) {
   if (!lockFS()) return;
 
+  // Con MicroSD activa, guardar SOLO en SD (historial ilimitado sin desgastar flash interna)
   if (sdOk && sdFS) {
     File f = sdFS->open(SD_MSGS_FILE, FILE_APPEND);
     if (f) {
@@ -470,6 +540,8 @@ void storageAppendMessage(const SavedMessage &m) {
       g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
       f.close();
     }
+    unlockFS();
+    return;
   }
 
   if (fsOk) {
@@ -479,14 +551,13 @@ void storageAppendMessage(const SavedMessage &m) {
       size_t cnt = chk ? (chk.size() / sizeof(SavedMessage)) : 0;
       if (chk) chk.close();
       if (cnt >= MAX_SAVED_MSGS_FS * 2) {
-        // Rotar conservando los ultimos MAX_SAVED_MSGS_FS/2
         LittleFS.remove(MSGS_FILE);
       }
     }
     File f = LittleFS.open(MSGS_FILE, "a");
     if (f) {
       f.write((const uint8_t *)&m, sizeof(SavedMessage));
-      if (!sdOk) g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
+      g_savedMsgCount = (uint16_t)(f.size() / sizeof(SavedMessage));
       f.close();
     }
   }
@@ -495,6 +566,60 @@ void storageAppendMessage(const SavedMessage &m) {
 }
 
 uint16_t storageSavedMsgCount() { return g_savedMsgCount; }
+
+bool storageReadMessageAt(uint16_t index, SavedMessage &out) {
+  if (!lockFS()) return false;
+  File f;
+  if (sdOk && sdFS && sdFS->exists(SD_MSGS_FILE)) {
+    f = sdFS->open(SD_MSGS_FILE, FILE_READ);
+  } else if (fsOk && LittleFS.exists(MSGS_FILE)) {
+    f = LittleFS.open(MSGS_FILE, "r");
+  }
+  if (!f) { unlockFS(); return false; }
+
+  size_t total = f.size() / sizeof(SavedMessage);
+  bool ok = false;
+  if (index < total && f.seek((size_t)index * sizeof(SavedMessage))) {
+    ok = (f.read((uint8_t *)&out, sizeof(SavedMessage)) == sizeof(SavedMessage));
+    if (ok) {
+      out.fromCarnet[CARNET_LEN - 1]   = '\0';
+      out.toCarnet[CARNET_LEN - 1]     = '\0';
+      out.senderName[NODE_NAME_LEN - 1] = '\0';
+      out.text[CHAT_TEXT_LEN - 1]      = '\0';
+    }
+  }
+  f.close();
+  unlockFS();
+  return ok;
+}
+
+bool storageGetCursor(uint8_t nodeId, NodeSyncCursor &out) {
+  if (nodeId == 0 || !lockFS(pdMS_TO_TICKS(80))) return false;
+  for (uint8_t i = 0; i < g_cursorCount; i++) {
+    if (g_cursors[i].nodeId == nodeId) {
+      out = g_cursors[i];
+      unlockFS();
+      return true;
+    }
+  }
+  unlockFS();
+  return false;
+}
+
+void storageUpdateCursor(const NodeSyncCursor &cur, bool persistNow) {
+  if (cur.nodeId == 0 || !lockFS(pdMS_TO_TICKS(150))) return;
+  int idx = -1;
+  for (uint8_t i = 0; i < g_cursorCount; i++) {
+    if (g_cursors[i].nodeId == cur.nodeId) { idx = i; break; }
+  }
+  if (idx < 0) {
+    if (g_cursorCount < MAX_SYNC_CURSORS) idx = g_cursorCount++;
+    else idx = MAX_SYNC_CURSORS - 1;
+  }
+  g_cursors[idx] = cur;
+  if (persistNow) persistCursorsUnlocked();
+  unlockFS();
+}
 
 uint8_t storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount) {
   if (!outArr || maxCount == 0 || !lockFS()) return 0;

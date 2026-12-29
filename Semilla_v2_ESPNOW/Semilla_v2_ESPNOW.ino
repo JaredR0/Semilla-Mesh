@@ -78,14 +78,28 @@ void TaskNetwork(void *pv) {
       uint32_t tot = st.txOk + st.txFail;
       float pdr = tot ? (100.0f * st.txOk / tot) : 100.0f;
 
-      Serial.printf("[STAT] N#%u | Vec=%u Tot=%u | RSSI=%ddBm | PDR=%.1f%% | "
-                    "BLE=%s | SD=%s | Usr=%u Msg=%u | Heap=%u\n",
-                    meshMyId(), st.directNeighbors, st.totalNodes,
-                    (int)st.avgRssi, pdr,
-                    bleBridgeConnected() ? "CONN" : "ADV",
-                    storageHasSd() ? "HUB-32G" : "NO",
-                    storageUserCount(), storageSavedMsgCount(),
-                    (unsigned)ESP.getFreeHeap());
+      LoraStatus ls;
+      transportGetLoraStatus(ls);
+      if (ls.detected) {
+        Serial.printf("[STAT] N#%u | Vec=%u Tot=%u | RSSI=%ddBm | PDR=%.1f%% | "
+                      "LoRa=OK(tx=%lu rx=%lu %ddBm) | BLE=%s | SD=%s | Usr=%u Msg=%u | Heap=%u\n",
+                      meshMyId(), st.directNeighbors, st.totalNodes,
+                      (int)st.avgRssi, pdr,
+                      (unsigned long)ls.txCount, (unsigned long)ls.rxCount, (int)ls.lastRssi,
+                      bleBridgeConnected() ? "CONN" : "ADV",
+                      storageHasSd() ? "HUB-32G" : "NO",
+                      storageUserCount(), storageSavedMsgCount(),
+                      (unsigned)ESP.getFreeHeap());
+      } else {
+        Serial.printf("[STAT] N#%u | Vec=%u Tot=%u | RSSI=%ddBm | PDR=%.1f%% | "
+                      "LoRa=NO | BLE=%s | SD=%s | Usr=%u Msg=%u | Heap=%u\n",
+                      meshMyId(), st.directNeighbors, st.totalNodes,
+                      (int)st.avgRssi, pdr,
+                      bleBridgeConnected() ? "CONN" : "ADV",
+                      storageHasSd() ? "HUB-32G" : "NO",
+                      storageUserCount(), storageSavedMsgCount(),
+                      (unsigned)ESP.getFreeHeap());
+      }
     }
 
     vTaskDelay(pdMS_TO_TICKS(10));

@@ -1,4 +1,4 @@
-const CACHE = 'semilla-app-v3.3.1';
+const CACHE = 'semilla-app-v3.4.0';
 const ASSETS = [
   './',
   './index.html',
@@ -24,13 +24,15 @@ self.addEventListener('fetch', e => {
   if (url.pathname.startsWith('/api') || url.hostname.startsWith('192.168.') || url.hostname.startsWith('10.')) {
     return;
   }
+  if (e.request.method !== 'GET') return;
+  // Network-first con respaldo offline para que Bluefy/iPhone siempre tome la ultima version
   e.respondWith(
-    caches.match(e.request).then(res => res || fetch(e.request).then(net => {
-      if (e.request.method === 'GET' && net.status === 200) {
+    fetch(e.request).then(net => {
+      if (net.status === 200) {
         const clone = net.clone();
         caches.open(CACHE).then(c => c.put(e.request, clone));
       }
       return net;
-    }).catch(() => caches.match('./index.html')))
+    }).catch(() => caches.match(e.request).then(res => res || caches.match('./index.html')))
   );
 });

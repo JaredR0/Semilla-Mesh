@@ -10,6 +10,7 @@
  * ===================================================================== */
 #include "config.h"
 #include "transport.h"
+#include "transport_lora.h"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -117,6 +118,9 @@ bool transportBegin(uint8_t channel,
   transportGetMac(mac);
   Serial.printf("[RADIO] ESP-NOW listo | Canal=%u | MAC=%02X:%02X:%02X:%02X:%02X:%02X\n",
                 g_channel, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+  // Auto-detectar radio LoRa SX1276 915 MHz en FSPI (GPIO 9..14) para modo hibrido
+  loraBegin(g_rxCb);
   return true;
 }
 
@@ -124,7 +128,17 @@ bool transportBegin(uint8_t channel,
 bool transportBroadcast(const uint8_t *data, size_t len) {
   if (!g_ready || !data || len == 0 || len > 250) return false;
   esp_err_t err = esp_now_send(BROADCAST_MAC, data, len);
-  return (err == ESP_OK);
+  bool loraOk = loraIsReady() ? loraEnqueueTx(data, len) : false;
+  return (err == ESP_OK) || loraOk;
+}
+
+/* ------------------------------------------------------------------ */
+void transportTick() {
+  loraTick();
+}
+
+void transportGetLoraStatus(LoraStatus &out) {
+  loraGetStatus(out);
 }
 
 /* ------------------------------------------------------------------ */
@@ -132,5 +146,7 @@ void transportGetMac(uint8_t outMac[6]) {
   esp_wifi_get_mac(WIFI_IF_STA, outMac);
 }
 
-const char *transportName() { return "ESP-NOW 2.4G"; }
+const char *transportName() {
+  return loraIsReady() ? "ESP-NOW + LoRa 915MHz" : "ESP-NOW 2.4G";
+}
 uint8_t     transportChannel() { return g_channel; }
