@@ -65,6 +65,9 @@ enum QosLevel : uint8_t {
 #define ACMD_SET_POLICY       0x04
 #define ACMD_SET_SCHEDULE     0x08
 #define ACMD_REBOOT           0x10
+#define ACMD_CLEAR_CHAT       0x20   // Vaciar TODOS los mensajes (RAM + LittleFS + MicroSD + cursors)
+#define ACMD_DEL_USER_MSGS    0x40   // Borrar todos los mensajes enviados por un carnet (newName=carnet)
+#define ACMD_DEL_ONE_MSG      0x80   // Borrar un mensaje puntual (newName=fromCarnet, schedStart/End=hash32)
 
 /* --- Mascara de sensores I2C detectados ------------------------------ */
 #define I2C_DEV_AHT20         0x01

@@ -179,3 +179,78 @@ uint32_t chatLatestUid() {
   xSemaphoreGive(muxChat);
   return u;
 }
+
+bool chatFindByUid(uint32_t uid, ChatEntry &out) {
+  if (uid == 0 || !muxChat || xSemaphoreTake(muxChat, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+  bool found = false;
+  for (uint8_t i = 0; i < histCount; i++) {
+    if (hist[i].uid == uid) {
+      out = hist[i];
+      found = true;
+      break;
+    }
+  }
+  xSemaphoreGive(muxChat);
+  return found;
+}
+
+void chatClearAll() {
+  if (muxChat && xSemaphoreTake(muxChat, pdMS_TO_TICKS(200)) == pdTRUE) {
+    histCount = 0;
+    dedupPos  = 0;
+    memset(hist,  0, sizeof(hist));
+    memset(dedup, 0, sizeof(dedup));
+    xSemaphoreGive(muxChat);
+  }
+  storageClearMessages();
+  Serial.println("[CHAT] Todos los mensajes fueron eliminados (reinicio a 0)");
+}
+
+uint16_t chatDeleteByCarnet(const char *carnet) {
+  if (!carnet || !carnet[0]) return 0;
+  uint16_t ramRemoved = 0;
+  if (muxChat && xSemaphoreTake(muxChat, pdMS_TO_TICKS(200)) == pdTRUE) {
+    uint8_t dst = 0;
+    for (uint8_t i = 0; i < histCount; i++) {
+      if (strcasecmp(hist[i].fromCarnet, carnet) == 0) {
+        ramRemoved++;
+      } else {
+        if (dst != i) hist[dst] = hist[i];
+        dst++;
+      }
+    }
+    for (uint8_t i = dst; i < histCount; i++) memset(&hist[i], 0, sizeof(ChatEntry));
+    histCount = dst;
+    xSemaphoreGive(muxChat);
+  }
+  uint16_t diskRemoved = storageDeleteMessagesByCarnet(carnet);
+  Serial.printf("[CHAT] Borrados mensajes de %s (RAM=%u, Disco=%u)\n",
+                carnet, (unsigned)ramRemoved, (unsigned)diskRemoved);
+  return (ramRemoved > diskRemoved) ? ramRemoved : diskRemoved;
+}
+
+bool chatDeleteByHash(const char *fromCarnet, uint32_t msgHash) {
+  if (msgHash == 0) return false;
+  bool ramRemoved = false;
+  if (muxChat && xSemaphoreTake(muxChat, pdMS_TO_TICKS(200)) == pdTRUE) {
+    uint8_t dst = 0;
+    for (uint8_t i = 0; i < histCount; i++) {
+      bool matchCarnet = (!fromCarnet || !fromCarnet[0] ||
+                          strcasecmp(hist[i].fromCarnet, fromCarnet) == 0);
+      if (matchCarnet && storageMsgHash(hist[i].fromCarnet, hist[i].toCarnet, hist[i].text) == msgHash) {
+        ramRemoved = true;
+      } else {
+        if (dst != i) hist[dst] = hist[i];
+        dst++;
+      }
+    }
+    for (uint8_t i = dst; i < histCount; i++) memset(&hist[i], 0, sizeof(ChatEntry));
+    histCount = dst;
+    xSemaphoreGive(muxChat);
+  }
+  bool diskRemoved = storageDeleteMessageByHash(fromCarnet, msgHash);
+  Serial.printf("[CHAT] Borrado mensaje puntual (carnet=%s hash=0x%08lX RAM=%d Disco=%d)\n",
+                (fromCarnet && fromCarnet[0]) ? fromCarnet : "*",
+                (unsigned long)msgHash, (int)ramRemoved, (int)diskRemoved);
+  return ramRemoved || diskRemoved;
+}

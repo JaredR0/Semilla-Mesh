@@ -180,6 +180,7 @@
             <span id="rolePill" class="pill adm hidden">Admin</span>
             <span id="linkPill" class="pill ble">BLE</span>
             <span id="loraPill" class="pill on hidden"><span class="dot"></span><span id="loraPillTxt">LoRa 915</span></span>
+            <span id="batPill" class="pill on hidden">100%</span>
           </div>
           <div class="meta">
             <span class="pill wait" id="stPill"><span class="dot"></span><span id="stTxt">Conectando...</span></span>
@@ -382,6 +383,25 @@
           Toca cualquier permiso para activarlo/desactivarlo en toda la red al instante, o borra una cuenta del registro.
         </p>
         <div id="admUsersList" class="uList"></div>
+      </div>
+
+      <!-- MODERACION Y LIMPIEZA DE MENSAJES (TODA LA MALLA + SD) -->
+      <div class="card">
+        <div class="ch">
+          <h2>Moderacion de Mensajes</h2>
+          <span class="pill info" id="admMsgCount">0 msgs</span>
+        </div>
+        <p style="font-size:11.5px;color:var(--dim);margin-bottom:10px">
+          Borra mensajes en toda la red y MicroSD. Tambien puedes borrar mensajes individuales con el icono de papelera directo en el Chat.
+        </p>
+        <div class="field">
+          <label>Borrar todos los mensajes enviados por un usuario</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <select id="admDelMsgUser" class="inp" style="flex:1"></select>
+            <button class="btn sm adm" id="btnDelUserMsgs">Borrar suyos</button>
+          </div>
+        </div>
+        <button class="btn sos full" id="btnClearAllChat">Reiniciar Chat a 0 (Borrar todos los mensajes)</button>
       </div>
 
       <!-- GESTION REMOTA DE NODOS -->

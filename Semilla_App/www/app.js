@@ -545,6 +545,19 @@
     : (r <= -100 ? 0 : r >= -45 ? 100 : Math.round((r + 100) * 100 / 55));
   const kpi = (v, l, s = '') => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const initials = name => (name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  function vbatPct(mv) {
+    if (!mv || mv < 2500) return null;
+    const pts = [[4180,100],[4050,88],[3950,75],[3850,58],[3780,42],[3700,22],[3600,10],[3450,4],[3300,0]];
+    if (mv >= pts[0][0]) return 100;
+    if (mv <= pts[pts.length - 1][0]) return 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [v1, p1] = pts[i], [v2, p2] = pts[i + 1];
+      if (mv <= v1 && mv >= v2) {
+        return Math.round(p2 + ((mv - v2) * (p1 - p2)) / (v1 - v2));
+      }
+    }
+    return 0;
+  }
 
   // Estimacion de distancia entre nodos (Modelo Log-Distance Path Loss: d = 10^((P1m - RSSI)/(10*n)))
   function estMeters(rssi) {
@@ -722,7 +735,11 @@
     if (f & 16) cards.push(sCard('pH Agua', tel.ph.toFixed(2), 'pH', (tel.ph / 14) * 100, '#10b981'));
     if (f & 32) cards.push(sCard('Indice UV', tel.uv.toFixed(1), 'mW/cm&sup2;', (tel.uv / 11) * 100, '#f97316'));
     if (tel.mq > 0) cards.push(sCard('Gases MQ135', tel.mq, 'mV', (tel.mq / 2500) * 100, '#eab308'));
-    if (tel.vbat > 0) cards.push(sCard('Bateria', (tel.vbat / 1000).toFixed(2), 'V', ((tel.vbat - 3200) / 1000) * 100, tel.vbat > 3500 ? '#10b981' : '#ef4444'));
+    if (tel.vbat > 0) {
+      const bp = vbatPct(tel.vbat);
+      const bCol = bp >= 35 ? '#10b981' : bp >= 15 ? '#f59e0b' : '#ef4444';
+      cards.push(sCard('Bateria LiPo', bp !== null ? bp : '--', '%', bp || 0, bCol, (tel.vbat / 1000).toFixed(2) + ' V'));
+    }
 
     if (!cards.length) {
       $('sensArea').innerHTML = `<div class="empty"><b>${esc(label)}</b> aun no tiene sensores conectados.</div>`;
@@ -756,6 +773,11 @@
         `<span class="chip" style="color:#a7f3d0"><b>${distTxt}</b></span>`
       ];
       if (n.hasSd) ch.push('<span class="chip sd">Servidor SD</span>');
+      if (n.vbat > 0) {
+        const bp = vbatPct(n.vbat);
+        const bc = bp >= 35 ? '#6ee7b7' : bp >= 15 ? '#fcd34d' : '#fda4af';
+        ch.push(`<span class="chip" style="color:${bc}"><b>&#128267; ${bp}%</b> (${(n.vbat / 1000).toFixed(2)}V)</span>`);
+      }
       ch.push(policyChips(n.policy, n.schedStart, n.schedEnd));
       return `<div class="ncard ${selNode === n.id ? 'sel' : ''}" onclick="window._pickNode(${n.id})">
         <div class="nh">
@@ -890,8 +912,11 @@
         } else {
           stHtml = `<span>${m.sync ? 'Respaldo' : (m.hops === 0 ? 'Directo' : m.hops + ' salto(s)')}</span>`;
         }
+        const delBtn = isAdm
+          ? `<button class="btn sm" style="padding:2px 7px;font-size:10px;border-color:rgba(244,63,94,.45);color:#fda4af" onclick="window._delOneMsg(${m.uid}, '${esc(m.name)}')">&#128465;</button>`
+          : '';
         return `<div class="${cls}">
-          <div class="mh"><b>${m.sos ? '🚨 SOS · ' : ''}${esc(m.name)} (${esc(m.fc)})</b><span>${m.age}s</span></div>
+          <div class="mh"><b>${m.sos ? '🚨 SOS · ' : ''}${esc(m.name)} (${esc(m.fc)})</b><span style="display:flex;align-items:center;gap:6px">${m.age}s ${delBtn}</span></div>
           <div class="mt">${esc(m.t)}</div>
           <div class="mf"><span>${m.tc ? 'DM Privado' : 'General'}</span>${stHtml}</div>
         </div>`;
@@ -1158,12 +1183,73 @@
               <div style="font-size:11px;color:var(--dim)">Carnet #${esc(u.carnet)}</div>
             </div>
           </div>
-          <button class="btn sm sos" onclick="window._delUser('${esc(u.carnet)}', '${esc(u.name)}')">Borrar</button>
+          <div style="display:flex;gap:5px">
+            <button class="btn sm" onclick="window._delUserMsgs('${esc(u.carnet)}', '${esc(u.name)}')">Borrar msgs</button>
+            <button class="btn sm sos" onclick="window._delUser('${esc(u.carnet)}', '${esc(u.name)}')">Borrar</button>
+          </div>
         </div>
         <div class="uPerms">${chips}</div>
       </div>`;
     }).join('');
   }
+
+  function renderAdminChatMod(d) {
+    const cnt = (d.sdHub && typeof d.sdHub.savedMsgs === 'number') ? d.sdHub.savedMsgs : (d.chat ? d.chat.length : 0);
+    if ($('admMsgCount')) $('admMsgCount').textContent = `${cnt} msg(s)`;
+    const sel = $('admDelMsgUser');
+    if (!sel) return;
+    const prev = sel.value;
+    const map = new Map();
+    (d.users || []).forEach(u => map.set(u.carnet.toLowerCase(), { carnet: u.carnet, name: u.name }));
+    (d.chat || []).forEach(m => {
+      if (m.fc && !map.has(m.fc.toLowerCase())) map.set(m.fc.toLowerCase(), { carnet: m.fc, name: m.name || m.fc });
+    });
+    if (!map.size) {
+      sel.innerHTML = '<option value="">Sin remitentes</option>';
+    } else {
+      sel.innerHTML = [...map.values()].map(u => `<option value="${esc(u.carnet)}">${esc(u.name)} (#${esc(u.carnet)})</option>`).join('');
+      if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    }
+  }
+
+  window._delOneMsg = async (uid, senderName) => {
+    if (!confirm(`¿Eliminar este mensaje de ${senderName} en toda la red y MicroSD?`)) return;
+    const r = await apiPost('/api/admin/chat', { action: 'one', uid: String(uid) });
+    if (r && r.ok) {
+      setTimeout(poll, 350);
+    } else {
+      alert((r && r.error) || 'No se pudo borrar el mensaje.');
+    }
+  };
+
+  window._delUserMsgs = async (carnet, name) => {
+    if (!confirm(`¿Borrar TODOS los mensajes enviados por ${name} (#${carnet}) en toda la red y MicroSD?`)) return;
+    const r = await apiPost('/api/admin/chat', { action: 'user', carnet });
+    if (r && r.ok) {
+      showAdmFeedback(`Mensajes de ${name} (#${carnet}) eliminados en toda la red.`);
+      setTimeout(poll, 400);
+    } else {
+      showAdmFeedback((r && r.error) || 'No se pudieron borrar los mensajes.', true);
+    }
+  };
+
+  $('btnDelUserMsgs').onclick = () => {
+    const sel = $('admDelMsgUser');
+    if (!sel || !sel.value) return;
+    const lbl = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : sel.value;
+    window._delUserMsgs(sel.value, lbl.split(' (')[0]);
+  };
+
+  $('btnClearAllChat').onclick = async () => {
+    if (!confirm('¿Reiniciar TODO el chat a 0 en toda la red y MicroSD? (Las cuentas y sensores NO se borran)')) return;
+    const r = await apiPost('/api/admin/chat', { action: 'clear' });
+    if (r && r.ok) {
+      showAdmFeedback('Chat reiniciado a 0 en toda la red y MicroSD.');
+      setTimeout(poll, 450);
+    } else {
+      showAdmFeedback((r && r.error) || 'No se pudo vaciar el chat.', true);
+    }
+  };
 
   window._setUserPerm = async (carnet, newPerms) => {
     const r = await apiPost('/api/admin/user', { carnet, perms: String(newPerms) });
@@ -1309,6 +1395,17 @@
 
       renderLoraStatus(d, isAdm);
 
+      const bp = (d.local && d.local.vbat > 0) ? vbatPct(d.local.vbat) : null;
+      const batPill = $('batPill');
+      if (batPill) {
+        if (bp !== null) {
+          batPill.className = 'pill ' + (bp >= 30 ? 'on' : 'wait');
+          batPill.textContent = `🔋 ${bp}%`;
+        } else {
+          batPill.classList.add('hidden');
+        }
+      }
+
       if (isAdm) {
         $('idLbl').textContent = `ID #${d.id}`;
         $('upLbl').textContent = `Activo ${fmtUp(d.up)}` + (d.hasTime ? ' · Reloj OK' : '');
@@ -1325,6 +1422,7 @@
         populateAdminTargets(d);
         if (adminLoadedTarget === null) populateAdminForm();
         renderAdminUsers(d);
+        renderAdminChatMod(d);
       }
 
       renderSensors(d);

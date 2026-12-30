@@ -38,6 +38,8 @@
   static uint8_t  pmIdx    = 0;
 #endif
 
+static uint16_t g_lastVbatMv = 0;
+
 /* --- Utilidades ADC -------------------------------------------------- */
 static void adcSetup(int pin) {
   if (pin < 0) return;
@@ -151,12 +153,41 @@ static bool ahtRead(float &tempC, float &humRel) {
 }
 #endif
 
+#ifdef HAS_VBAT_SENSOR
+static uint16_t sampleBatteryMvInternal(bool useTaskDelay) {
+  // Prueba anti-pin-flotante: con divisor 100k+100k desde LiPo (3.3-4.2V),
+  // el pulldown interno (~45k) mantiene >= 650 mV; pin al aire cae a < 50 mV.
+  pinMode(PIN_ADC_VBAT, INPUT_PULLDOWN);
+  delay(2);
+  adcSetup(PIN_ADC_VBAT);
+  uint32_t mvPd = analogReadMilliVolts(PIN_ADC_VBAT);
+
+  pinMode(PIN_ADC_VBAT, INPUT);
+  adcSetup(PIN_ADC_VBAT);
+
+  if (mvPd < 400) return 0;  // Sin divisor conectado en GPIO 5
+
+  // Esperar 5*tau (~25 ms) por si hay capacitor de filtro de 100 nF en GPIO 5
+  if (useTaskDelay) vTaskDelay(pdMS_TO_TICKS(25));
+  else              delay(25);
+
+  uint32_t mv = (uint32_t)(adcAvgMv(PIN_ADC_VBAT, 16) * VBAT_DIVIDER);
+  if (mv < 2600 || mv > 4500) return 0;  // Fuera de rango LiPo 1S valido
+  return (uint16_t)mv;
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 void sensorsBegin() {
   analogReadResolution(12);
 
 #ifdef HAS_VBAT_SENSOR
   adcSetup(PIN_ADC_VBAT);
+  g_lastVbatMv = sampleBatteryMvInternal(false);
+  if (g_lastVbatMv > 0) {
+    Serial.printf("[BAT] Sensor bateria LiPo detectado en GPIO %d: %u mV\n",
+                  PIN_ADC_VBAT, (unsigned)g_lastVbatMv);
+  }
 #endif
 #ifdef HAS_ZMPT101B
   adcSetup(PIN_ADC_VOLTAGE);
@@ -231,7 +262,7 @@ void sensorsBegin() {
 /* ------------------------------------------------------------------ */
 uint16_t readBatteryMv() {
 #ifdef HAS_VBAT_SENSOR
-  return (uint16_t)(adcAvgMv(PIN_ADC_VBAT) * VBAT_DIVIDER);
+  return g_lastVbatMv;
 #else
   return 0;
 #endif
@@ -357,8 +388,9 @@ void sensorsRead(TelemetryPayload &out, uint8_t nodeId) {
 #endif
 
 #ifdef HAS_VBAT_SENSOR
-  uint16_t vbat = readBatteryMv();
-  out.vbat_x50 = (uint8_t)constrain(vbat / 50, 0, 255);
+  uint16_t vbat = sampleBatteryMvInternal(true);
+  g_lastVbatMv = vbat;
+  out.vbat_x50 = (uint8_t)constrain((vbat + 25) / 50, 0, 255);
   if (vbat > 500 && vbat < VBAT_MIN_MV) out.sensorFlags |= FLAG_LOWBAT;
 #endif
 }

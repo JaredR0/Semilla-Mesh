@@ -925,6 +925,51 @@ static String dispatchApi(const String &path, const String &tok,
     return "{\"ok\":true,\"perms\":" + String(perms) + "}";
   }
 
+  /* --- /api/admin/chat (Vaciar chat a 0, borrar por usuario o 1 msg) - */
+  if (path == "/api/admin/chat") {
+    if (role < ROLE_ADMIN) { code = 403; return "{\"error\":\"Requiere Modo Administrador\"}"; }
+    String action, carnet, uidStr;
+    getFormParam(body, "action", action);
+    getFormParam(body, "carnet", carnet);
+    getFormParam(body, "uid",    uidStr);
+    action.trim();
+    carnet.trim();
+
+    AdminCmdPayload cmd = {};
+    cmd.adminSecret = MESH_ADMIN_SECRET;
+
+    if (action == "clear") {
+      cmd.cmdMask = ACMD_CLEAR_CHAT;
+      meshSendAdminCmd(MESH_DST_BROADCAST, cmd);
+      return "{\"ok\":true,\"action\":\"clear\"}";
+    }
+    if (action == "user") {
+      if (!carnet.length()) { code = 400; return "{\"error\":\"Falta carnet\"}"; }
+      cmd.cmdMask = ACMD_DEL_USER_MSGS;
+      strncpy(cmd.newName, carnet.c_str(), NODE_NAME_LEN - 1);
+      meshSendAdminCmd(MESH_DST_BROADCAST, cmd);
+      return "{\"ok\":true,\"action\":\"user\"}";
+    }
+    if (action == "one") {
+      uint32_t uid = strtoul(uidStr.c_str(), nullptr, 10);
+      ChatEntry entry = {};
+      if (!uid || !chatFindByUid(uid, entry)) {
+        code = 404;
+        return "{\"error\":\"Mensaje no encontrado\"}";
+      }
+      uint32_t h = storageMsgHash(entry.fromCarnet, entry.toCarnet, entry.text);
+      cmd.cmdMask       = ACMD_DEL_ONE_MSG;
+      cmd.newNodeId     = entry.from;
+      cmd.schedStartMin = (uint16_t)(h & 0xFFFFU);
+      cmd.schedEndMin   = (uint16_t)((h >> 16) & 0xFFFFU);
+      strncpy(cmd.newName, entry.fromCarnet, NODE_NAME_LEN - 1);
+      meshSendAdminCmd(MESH_DST_BROADCAST, cmd);
+      return "{\"ok\":true,\"action\":\"one\"}";
+    }
+    code = 400;
+    return "{\"error\":\"Accion invalida (usa clear, user o one)\"}";
+  }
+
   code = 404;
   return "{\"error\":\"Endpoint no encontrado\"}";
 }
@@ -1053,6 +1098,7 @@ void webBegin() {
   server.on("/api/admin/node",    HTTP_POST, []() { handleApiRoute("/api/admin/node"); });
   server.on("/api/admin/auth",    HTTP_POST, []() { handleApiRoute("/api/admin/auth"); });
   server.on("/api/admin/user",    HTTP_POST, []() { handleApiRoute("/api/admin/user"); });
+  server.on("/api/admin/chat",    HTTP_POST, []() { handleApiRoute("/api/admin/chat"); });
   server.on("/api/csv",           HTTP_GET,  handleCsv);
 #if ENABLE_ADMIN_OTA
   server.on("/api/admin/ota",     HTTP_POST, handleOtaDone, handleOtaUpload);

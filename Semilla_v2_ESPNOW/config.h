@@ -102,7 +102,7 @@
 //#define HAS_ML8511
 //#define HAS_PH4502C
 //#define HAS_MQ135
-//#define HAS_VBAT_SENSOR
+#define HAS_VBAT_SENSOR                // Auto-detecta divisor 100k+100k en GPIO 5 (0 si pin al aire)
 
 /* ---------------------------------------------------------------------
  * 7. TEMPORIZACION Y ALMACENAMIENTO

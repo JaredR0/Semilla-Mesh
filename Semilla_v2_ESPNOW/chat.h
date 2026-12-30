@@ -46,3 +46,7 @@ void     chatMarkState(uint8_t from, uint16_t bootId, uint16_t msgId,
 
 uint8_t  chatSnapshot(ChatEntry *outArr, uint8_t maxCount);
 uint32_t chatLatestUid();
+bool     chatFindByUid(uint32_t uid, ChatEntry &out);
+void     chatClearAll();
+uint16_t chatDeleteByCarnet(const char *carnet);
+bool     chatDeleteByHash(const char *fromCarnet, uint32_t msgHash);

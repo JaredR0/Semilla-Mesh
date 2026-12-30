@@ -529,6 +529,141 @@ uint8_t storageListUsers(UserAccount *outArr, uint8_t maxCount) {
 uint8_t storageUserCount() { return g_userCount; }
 
 /* --- Respaldo Persistente de Mensajes (SD 32GB + LittleFS) ----------- */
+uint32_t storageMsgHash(const char *fromCarnet, const char *toCarnet, const char *text) {
+  uint32_t h = 2166136261UL;
+  auto feed = [&](const char *s, bool lower) {
+    if (!s) return;
+    while (*s) {
+      uint8_t c = (uint8_t)*s++;
+      if (lower && c >= 'A' && c <= 'Z') c = (uint8_t)(c - 'A' + 'a');
+      h ^= c;
+      h *= 16777619UL;
+    }
+    h ^= 0x1FUL;
+    h *= 16777619UL;
+  };
+  feed(fromCarnet, true);
+  feed(toCarnet,   true);
+  feed(text,       false);
+  return h ? h : 1UL;
+}
+
+static uint16_t rewriteMessagesFileUnlocked(fs::FS &fsObj, const char *path,
+                                            const char *tmpPath,
+                                            const char *filterCarnet,
+                                            uint32_t filterHash,
+                                            bool byHashOnly,
+                                            uint16_t &keptCount) {
+  keptCount = 0;
+  if (!fsObj.exists(path)) return 0;
+
+  File src = fsObj.open(path, FILE_READ);
+  if (!src) return 0;
+  File dst = fsObj.open(tmpPath, FILE_WRITE);
+  if (!dst) { src.close(); return 0; }
+
+  uint16_t removed = 0;
+  SavedMessage m;
+  while (src.read((uint8_t *)&m, sizeof(SavedMessage)) == sizeof(SavedMessage)) {
+    m.fromCarnet[CARNET_LEN - 1]    = '\0';
+    m.toCarnet[CARNET_LEN - 1]      = '\0';
+    m.senderName[NODE_NAME_LEN - 1] = '\0';
+    m.text[CHAT_TEXT_LEN - 1]       = '\0';
+
+    bool drop = false;
+    if (byHashOnly) {
+      if ((!filterCarnet || !filterCarnet[0] || strcasecmp(m.fromCarnet, filterCarnet) == 0) &&
+          storageMsgHash(m.fromCarnet, m.toCarnet, m.text) == filterHash) {
+        drop = true;
+      }
+    } else if (filterCarnet && filterCarnet[0]) {
+      if (strcasecmp(m.fromCarnet, filterCarnet) == 0) drop = true;
+    }
+
+    if (drop) {
+      removed++;
+    } else {
+      dst.write((const uint8_t *)&m, sizeof(SavedMessage));
+      keptCount++;
+    }
+  }
+  src.close();
+  dst.close();
+
+  fsObj.remove(path);
+  if (keptCount > 0) {
+    fsObj.rename(tmpPath, path);
+  } else {
+    fsObj.remove(tmpPath);
+  }
+  return removed;
+}
+
+static void clampCursorsAfterDeleteUnlocked(bool resetAll) {
+  for (uint8_t i = 0; i < g_cursorCount; i++) {
+    if (resetAll) {
+      g_cursors[i].isOffline    = 0;
+      g_cursors[i].lastMsgIdx   = 0;
+      g_cursors[i].offlineAtIdx = 0;
+    } else {
+      if (g_cursors[i].lastMsgIdx > g_savedMsgCount)   g_cursors[i].lastMsgIdx   = g_savedMsgCount;
+      if (g_cursors[i].offlineAtIdx > g_savedMsgCount) g_cursors[i].offlineAtIdx = g_savedMsgCount;
+    }
+  }
+  persistCursorsUnlocked();
+}
+
+void storageClearMessages() {
+  if (!lockFS()) return;
+  if (sdOk && sdFS) {
+    if (sdFS->exists(SD_MSGS_FILE)) sdFS->remove(SD_MSGS_FILE);
+  }
+  if (fsOk) {
+    if (LittleFS.exists(MSGS_FILE)) LittleFS.remove(MSGS_FILE);
+  }
+  g_savedMsgCount = 0;
+  clampCursorsAfterDeleteUnlocked(true);
+  unlockFS();
+}
+
+uint16_t storageDeleteMessagesByCarnet(const char *carnet) {
+  if (!carnet || !carnet[0] || !lockFS()) return 0;
+  uint16_t removed = 0, kept = 0;
+  if (sdOk && sdFS) {
+    removed += rewriteMessagesFileUnlocked(*sdFS, SD_MSGS_FILE, "/semilla/msgs.tmp",
+                                           carnet, 0, false, kept);
+    g_savedMsgCount = kept;
+  }
+  if (fsOk && LittleFS.exists(MSGS_FILE)) {
+    uint16_t fsKept = 0;
+    removed += rewriteMessagesFileUnlocked(LittleFS, MSGS_FILE, "/msgs.tmp",
+                                           carnet, 0, false, fsKept);
+    if (!sdOk) g_savedMsgCount = fsKept;
+  }
+  clampCursorsAfterDeleteUnlocked(false);
+  unlockFS();
+  return removed;
+}
+
+bool storageDeleteMessageByHash(const char *fromCarnet, uint32_t msgHash) {
+  if (msgHash == 0 || !lockFS()) return false;
+  uint16_t removed = 0, kept = 0;
+  if (sdOk && sdFS) {
+    removed += rewriteMessagesFileUnlocked(*sdFS, SD_MSGS_FILE, "/semilla/msgs.tmp",
+                                           fromCarnet, msgHash, true, kept);
+    g_savedMsgCount = kept;
+  }
+  if (fsOk && LittleFS.exists(MSGS_FILE)) {
+    uint16_t fsKept = 0;
+    removed += rewriteMessagesFileUnlocked(LittleFS, MSGS_FILE, "/msgs.tmp",
+                                           fromCarnet, msgHash, true, fsKept);
+    if (!sdOk) g_savedMsgCount = fsKept;
+  }
+  clampCursorsAfterDeleteUnlocked(false);
+  unlockFS();
+  return removed > 0;
+}
+
 void storageAppendMessage(const SavedMessage &m) {
   if (!lockFS()) return;
 

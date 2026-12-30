@@ -1,4 +1,4 @@
-const CACHE = 'semilla-app-v3.4.1';
+const CACHE = 'semilla-app-v3.4.2';
 const ASSETS = [
   './',
   './index.html',

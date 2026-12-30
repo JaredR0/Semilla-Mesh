@@ -405,6 +405,32 @@ static void applyAdminCmdLocal(const AdminCmdPayload &cmd) {
                   g_cfg.schedStartMin, g_cfg.schedEndMin);
   }
 
+  if (cmd.cmdMask & ACMD_CLEAR_CHAT) {
+    g_hubSyncActive = false;
+    for (int i = 0; i < SYNC_QUEUE_SIZE; i++) g_syncQueue[i].active = false;
+    chatClearAll();
+    Serial.println("[ADMIN] Chat reiniciado a 0 en este nodo (RAM + FS/SD)");
+  }
+
+  if (cmd.cmdMask & ACMD_DEL_USER_MSGS) {
+    char targetCarnet[NODE_NAME_LEN];
+    strncpy(targetCarnet, cmd.newName, NODE_NAME_LEN - 1);
+    targetCarnet[NODE_NAME_LEN - 1] = '\0';
+    if (targetCarnet[0]) {
+      chatDeleteByCarnet(targetCarnet);
+    }
+  }
+
+  if (cmd.cmdMask & ACMD_DEL_ONE_MSG) {
+    char targetCarnet[NODE_NAME_LEN];
+    strncpy(targetCarnet, cmd.newName, NODE_NAME_LEN - 1);
+    targetCarnet[NODE_NAME_LEN - 1] = '\0';
+    uint32_t msgHash = (uint32_t)cmd.schedStartMin | ((uint32_t)cmd.schedEndMin << 16);
+    if (msgHash != 0) {
+      chatDeleteByHash(targetCarnet, msgHash);
+    }
+  }
+
   if (cmd.cmdMask & ACMD_REBOOT) {
     Serial.println("[ADMIN] Reinicio remoto programado en 600 ms...");
     g_rebootPend = true;

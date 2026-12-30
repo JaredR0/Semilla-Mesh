@@ -81,10 +81,14 @@ uint8_t  storageListUsers(UserAccount *outArr, uint8_t maxCount);
 uint8_t  storageUserCount();
 
 // Respaldo persistente de mensajes (Globales y Privados DM) y cursores delta SD
+uint32_t storageMsgHash(const char *fromCarnet, const char *toCarnet, const char *text);
 void     storageAppendMessage(const SavedMessage &m);
 uint16_t storageSavedMsgCount();
 uint8_t  storageLoadRecentMessages(SavedMessage *outArr, uint8_t maxCount);
 bool     storageReadMessageAt(uint16_t index, SavedMessage &out);
+void     storageClearMessages();
+uint16_t storageDeleteMessagesByCarnet(const char *carnet);
+bool     storageDeleteMessageByHash(const char *fromCarnet, uint32_t msgHash);
 bool     storageGetCursor(uint8_t nodeId, NodeSyncCursor &out);
 void     storageUpdateCursor(const NodeSyncCursor &cur, bool persistNow = false);
 
